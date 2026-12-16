@@ -110,8 +110,9 @@ Bugs the audit caught on the way, now fixed:
 
 ## Collapse (measured)
 
-`-mvcollapse TIC`: at that tic every universe collapses into the best one, the
-one with the most kills.
+`-mvcollapse TIC`: at that tic every universe collapses into the best one: the
+one whose bot has seen the most of the level, then the one with the most kills,
+then the most health.
 
 The process that loaded the level and forked the first timeline is the common
 ancestor of all of them, and has not moved since. Its own object list names every
@@ -132,6 +133,38 @@ byte-identical to the run without collapse up to the collapse tic.
 
 Unlike a merge, a collapse is a deliberate rewrite of history. It is logged as
 its own event, and the merge audit does not cover it.
+
+**What it takes from the others, and what it does not.** Only facts that cannot
+contradict each other cross over: a monster that died, a room that was seen. Both
+are true for ever once true, so taking them from every world is a plain union,
+which never conflicts (a grow-only set, in CRDT terms). Alive in one world and
+dead in another: dead, since it happened somewhere. Everything that could
+contradict stays the survivor's alone: its marine (one body, one place, one
+health, one inventory), the level's doors, lifts, switches and items, and the
+living monsters' positions and wounds. So the survivor can remember a room behind
+a door that is shut in its world; it just does not go back. Pressed switches are
+not inherited either: the world it presses them in is its own.
+
+### Folding again and again
+
+`-mvcollapseat N`: the multiverse grows to N worlds, stops forking, gives them
+`-mvcollapseage TICS` (default 525: fifteen seconds) to explore, then folds into
+the one that has seen the most. The survivor forks again at its next doubt.
+Every fold reads the others' memories at the same addresses as the first: the
+ancestor never moves, so the fifth collapse works exactly like the first.
+
+That only pays if the branches explore different places. At a fork, each self
+now keeps out of the doorway its twin's way leaves by, for thirty seconds: one
+takes this side of the junction, the other that side. (Before, each only gave up
+the one goal its twin took, then greedily headed for the nearest room left,
+usually the same one as its twin; a fold then inherited nothing.) After a fold
+the survivor forgets what it had left to its other selves: they are gone.
+
+On MAP01, skill 3, folding at 3 worlds: fork, fifteen seconds, fold (the
+survivor remembers 9 rooms more, 1 more monster dead), fork, fold (15 rooms, 1
+monster), exit at tic 2709. The small level leaves little to doubt after that.
+Folding at 4 worlds after thirty seconds: one fold inheriting 26 rooms, exit at
+tic 2814.
 
 ## A real level: Freedoom 2 MAP01 (measured)
 
@@ -170,7 +203,8 @@ grabs what it needs in plain view: ammo, health while hurt, armour, weapons.
   one way, then down the other), and then the universe forks, one timeline per
   choice.
 - **It knows it diverged.** Each copy remembers which way it went and leaves the
-  other goal to its other self. Its memory is part of its process, so `fork()`
+  other goal to its other self, and for thirty seconds the doorway its other
+  self went through. Its memory is part of its process, so `fork()`
   copies the brain with the world. It is also part of the equivalence: two
   timelines merge only if the bots remember the same things.
 - **Collapse merges brains.** The bot's memory is a static of the program, at the
@@ -213,8 +247,8 @@ counted on turns rounded the way a vanilla demo stores them):
 | | players | bot before | bot now |
 |---|---|---|---|
 | view reversals within 0.23 s | 0.43 /s (0.18-0.88) | 1.51 /s | 0.80 /s |
-| walking backwards | 10% | 13% | 2% |
-| strafe direction flips | 0.09 /s | 1.92 /s | 0.90 /s |
+| walking backwards | 10% | 13% | 2.4% |
+| strafe direction flips | 0.09 /s | 1.92 /s | 0.78 /s |
 
 Most of the old wiggle was not the motor: a quarter of the lone marine's time
 went to standing on a point it could not reach, walking a step forward and a step
@@ -252,17 +286,19 @@ Measured at skill 3, with at most 32 timelines (`-mvmax 32`):
 
 | run | timelines | finished the level | died | first exit |
 |---|---|---|---|---|
-| one marine, never forking | 1 | 1 | 0 | tic 4746 |
+| one marine, never forking | 1 | 1 | 0 | tic 4745 |
 | tree | 36 | 36 | 0 | tic 3753 |
-| tree, collapse at tic 4000 | 36 | 5, then the survivor at tic 4154 | 0 | tic 3753 |
+| tree, collapse at tic 4000 | 34 | 5, then the survivor | 0 | tic 3753 |
+| folding at 3 worlds (`-mvcollapseat 3`) | 5, 2 folds | the survivor | 0 | tic 2709 |
 
 With the map's screens in place (the bot glances at them, so they change the
-run). Every timeline of the tree reaches the exit, the first 993 tics (28
-seconds) ahead of the lone marine. With the collapse, 32 universes become one
-(589 memory reads) and the survivor inherits 9 rooms it had never been in. No
-timeline is left stuck in any of the three runs. Deterministic. The merge audit
-passes; no merge happens, as expected on a real level. (Before the bot moved like
-a person, the same runs took 7,000 tics: 50 of 52 timelines finished, 2 died.)
+run). Every timeline of the tree reaches the exit, the first 992 tics (28
+seconds) ahead of the lone marine; folding twice, 2,036 tics (58 seconds)
+ahead. With the collapse at tic 4000, 30 universes become one (552 memory
+reads) and the survivor inherits 2 rooms. No timeline is left stuck. All
+deterministic. The merge audit passes; no merge happens, as expected on a real
+level. (Before the bot moved like a person, the same runs took 7,000 tics: 50 of
+52 timelines finished, 2 died.)
 
 ```sh
 python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
@@ -289,7 +325,7 @@ worlds in frame:
   curve so neighbours in memory are neighbours on screen. Point at a square to
   read what lives there.
 - **The peel:** at the first fork, each page a world writes leaves the slab and
-  flies to that world's marine. 9 pages in the fork's own tic, 62 in the next
+  flies to that world's marine. 9 pages in the fork's own tic, 63 in the next
   (the clock, the random index, the marine, the bot's memory, and the level's
   lines, which Doom stamps during sight checks), then one now and then.
 - **The river** is physical memory over time: a band every world shares, and one
@@ -303,19 +339,20 @@ traced runs.
   test map (15 MB) and 4,146 on MAP01.
 - **A tic writes 13 of them** on the test map, always among the same 25 pages:
   the clock, the random index, the marine, the sectors. On MAP01, with monsters,
-  42.
+  44.
 - **fork() copies nothing** (1.1 ms to fork into three). The first write to a
   shared page faults, and the kernel copies that page. One tic after the fork each
-  universe owns 26 pages; they settle at 31. That is a universe's whole cost.
+  universe owns 27 pages; they settle at 31. That is a universe's whole cost.
 - **Equal worlds, separate pages.** On the diamond, universes 0 and 2 hash equal
   from tic 102 (the same teleporter pad, the same tic). The kernel still keeps
-  both copies; the merge at the next checkpoint (tic 136) frees 30 pages.
-- **32 universes in 26.5 MB**, at most 6,772 physical pages, where 32 copies would
-  take 518 MB. About 85 pages per extra universe. Just before the collapse, 4,057
-  of a universe's 4,146 pages exist once, shared by all 32; 89 differ, 76 of them
-  in 32 versions.
-- **The collapse** reads 589 objects across 31 universes at the same addresses, in
-  15 ms (traced). Memory drops from 6,772 pages to 4,146.
+  both copies; the merge at the next checkpoint (tic 136) frees 31 pages.
+- **29 universes in 25 MB**, at most 6,447 physical pages, where 29 copies would
+  take 470 MB. About 82 pages per extra universe. Just before the collapse, 4,058
+  of a universe's 4,146 pages exist once, shared by all 29; 88 differ, 63 of them
+  in 29 versions.
+- **The collapse** (30 universes by then) reads 552 objects and memories at the
+  same addresses in every universe, in 18 ms (traced). Memory drops to 4,145
+  pages.
 
 **Reading can copy.** The first tracer read pages with `process_vm_readv`, the
 call the collapse uses. Since Linux 5.19 it pins what it reads, and the kernel
@@ -338,8 +375,20 @@ python3 tools/build_underneath.py stage.json
 
 `-mvdemo` opens a window on one timeline and shows it as Doom: its view, its
 status bar, its automap. `-mvrecord FILE.mp4` records the same thing (through
-ffmpeg) instead of opening a window. `media/highlights.mp4` is a 36-second cut
-of the MAP01 run with a collapse.
+ffmpeg) instead of opening a window. `media/highlights.mp4` is a 34-second cut
+of the MAP01 run with a collapse; `media/folding.mp4`, a 26-second cut of the run
+that folds twice.
+
+**The picture is a row of strips**, one per world shown, each the middle of that
+world's view, status bar face included. Normally one. At a fork of the watched
+world the view tears in two, the new world's strip opening beside it, both live
+for three seconds; then the other closes. A collapse is known in advance (the
+tree is full, the fold comes fifteen seconds later), so two seconds before it the
+view opens into one strip per living world, up to eight. At the fold the others
+close into the survivor, frozen on their last frame; a caption says how many
+worlds folded and what the survivor now remembers, then its automap opens on the
+rooms it inherited. A merged world's strip, the same picture as its twin's by
+then, closes. A cut between timelines slides one strip out and the other in.
 
 Every timeline draws its own frame, in its own process, into shared memory; the
 coordinator only shows it. Only the timeline being watched, its twin, and up to
@@ -373,14 +422,15 @@ is being watched.
   screen pixels it really drew (closed doors and steps hide screens that the
   geometry cannot know about). The best one, if at least 2,500 pixels, gets the
   cut. When the followed world ends it moves to the twin, or the nearest living
-  ancestor; at a collapse, to the survivor. It opens the automap for three
-  seconds every thirty (not during a screen shot), and around the collapse.
+  ancestor; at a collapse, to the survivor. It does not cut while strips are
+  open. It opens the automap for three seconds every thirty (not during a screen
+  shot), and after each collapse.
   Captions name forks, deaths, exits and screen shots. On the MAP01 run, screens
   are on view for 58 seconds of the 2 minutes.
 - `-mvdirlog FILE` logs what the director showed, tic by tic, with the screen
   pixels on view; `tools/cut_highlights.py` cuts a reel from it: the first three seconds, the
-  first fork, the first automap after it, the six shots where a screen gets biggest, the collapse, a
-  watched marine leaving the level.
+  first fork, the first automap after it, the six shots where a screen gets biggest, every collapse,
+  a watched marine leaving the level.
 
 Keys: Tab automap, left/right another timeline, A back to the director, Esc
 quit.
@@ -402,6 +452,9 @@ build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -sk
 # or record, and cut a reel
 build/src/chocolate-doom ... -mvcollapse 4000 -mvout rec -mvrecord full.mp4 -mvdirlog dir.log
 python3 tools/cut_highlights.py full.mp4 dir.log rec highlights.mp4
+# folding: grow to 3 worlds, explore, fold, fork again
+build/src/chocolate-doom ... -mvcollapseat 3 -mvout folds -mvrecord folds.mp4 -mvdirlog folds.log
+python3 tools/cut_highlights.py folds.mp4 folds.log folds folding.mp4 4
 ```
 
 ## Viewer

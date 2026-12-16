@@ -252,7 +252,9 @@ def events(prefix):
         elif k in ("exit", "death", "merge"):
             out[k].append([t, s])
         elif k == "collapse":
-            out["collapse"] = [t, o]
+            out.setdefault("collapse", [t, o, 0, 0])
+        elif k == "collapse_reads":         # other: memory reads, wp: worlds folded
+            out["collapse"] = [t, s, o, int(e["wp"])]
     return out
 
 

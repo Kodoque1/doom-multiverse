@@ -53,5 +53,6 @@ extern void (*AM_ExtraDrawer)(void);
 void AM_DrawArrow(fixed_t x, fixed_t y, angle_t angle, int color, int px);
 void AM_DrawCross(fixed_t x, fixed_t y, int color, int px);
 void AM_ShowWholeMap(void);
+void AM_Start(void);
 
 #endif

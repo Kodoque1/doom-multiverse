@@ -84,7 +84,16 @@ static FILE   *rec;
 static pixel_t comp[FW * FH];
 static byte   *playpal;
 static char    note[80];
-static int     note_until, shown_twin = -1;
+static int     note_from, note_until, shown_twin = -1;
+
+// The picture is a row of strips, one per world shown: each strip is the
+// middle of that world's view. One strip, normally; at a fork the view tears in
+// two; before a collapse it opens into every living world, and at the collapse
+// the others close into the survivor.
+#define MAXSTRIP 8
+#define FULL     256
+static struct { int slot, wt, target; } strip[MAXSTRIP];
+static int nstrip, split_until, fold_tic = -1, fold_done = -1, fold_n;
 static FILE   *dirlog;
 extern pixel_t *ylookup[];               // r_draw.c
 extern int      columnofs[];
@@ -360,7 +369,60 @@ void MVD_Start(void)
 static void say(int tic, const char *fmt, int a, int b)
 {
     M_snprintf(note, sizeof(note), fmt, a, b);
+    note_from = tic;
     note_until = tic + 105;
+}
+
+static int strip_of(int slot)
+{
+    int i;
+    for (i = 0; i < nstrip; i++)
+        if (strip[i].slot == slot)
+            return i;
+    return -1;
+}
+
+// show this world (in slot order), opening from nothing
+static void strip_open(int slot)
+{
+    int i, j;
+
+    if ((i = strip_of(slot)) >= 0)
+    {
+        strip[i].target = FULL;
+        return;
+    }
+    if (nstrip == MAXSTRIP)
+    {
+        // full: it takes over the last strip that is not the watched world
+        for (i = nstrip - 1; i > 0 && strip[i].slot == watched; i--)
+            ;
+        strip[i].slot = slot;
+        strip[i].target = FULL;
+        return;
+    }
+    for (i = 0; i < nstrip && strip[i].slot < slot; i++)
+        ;
+    for (j = nstrip; j > i; j--)
+        strip[j] = strip[j - 1];
+    strip[i].slot = slot;
+    strip[i].wt = 0;
+    strip[i].target = FULL;
+    nstrip++;
+}
+
+void MVD_FoldAt(int tic)
+{
+    fold_tic = tic;
+}
+
+void MVD_FoldResult(int into, int worlds, int rooms, int kills)
+{
+    if (!on)
+        return;
+    say(fold_done, "FOLD: %d WORLDS INTO TIMELINE %d", worlds, into);
+    note_until = fold_done + 70;
+    M_snprintf(note + 40, sizeof(note) - 40, "IT REMEMBERS %d ROOMS MORE, %d MORE DEAD", rooms, kills);
 }
 
 void MVD_Event(int tic, int kind, int slot, int other)
@@ -378,7 +440,15 @@ void MVD_Event(int tic, int kind, int slot, int other)
             if (other + 1 > D->n)
                 D->n = other + 1;
             if (slot == watched || D->twin[watched] == other)
+            {
                 say(tic, "FORK: TIMELINE %d WENT THE OTHER WAY", other, 0);
+                if (slot == watched && !(fold_tic >= 0 && tic >= fold_tic - 70))
+                {
+                    strip_open(slot);
+                    strip_open(other);   // the view tears in two
+                    split_until = tic + 105;
+                }
+            }
             break;
         case MVD_DEATH:
             D->status[slot] = ST_DEAD;
@@ -391,11 +461,19 @@ void MVD_Event(int tic, int kind, int slot, int other)
             break;
         case MVD_MERGE:
             D->status[slot] = ST_MERGED;
+            if (strip_of(slot) >= 0)
+                strip[strip_of(slot)].target = 0;   // the same picture as its twin: it closes
             if (slot == watched || slot == D->twin[watched]) say(tic, "TIMELINE %d MERGED INTO %d", slot, other);
             break;
         case MVD_COLLAPSE:              // slot collapsed into `other`
             D->status[slot] = ST_GONE;
-            say(tic, "COLLAPSE: EVERY WORLD INTO TIMELINE %d", other, 0);
+            if (fold_done != tic)
+                fold_n = 1;
+            fold_n++;
+            fold_done = tic;
+            if (strip_of(slot) >= 0)
+                strip[strip_of(slot)].target = 0;   // frozen on its last frame, it closes
+            strip_open(other);
             if (slot == watched)
                 watched = other;
             break;
@@ -468,6 +546,15 @@ static void direct(int tic, const int *live, int nslots)
 {
     int s, i, from = watched, best = -1, bestc = 2500;
 
+    if (watched < nslots && live[watched]
+        && (tic < split_until || (fold_tic >= 0 && tic >= fold_tic - 70) || tic < fold_done + 175))
+    {
+        nscout = 0;
+        shot_start = tic;
+        watching_screen = 0;
+        screen_until = 0;
+        return;                 // the strips tell the story now: no cuts
+    }
     if (watched < nslots && live[watched])
     {
         if (D->buf[watched] >= 0 && D->screen_cols[watched] >= 1200)
@@ -524,8 +611,11 @@ static void direct(int tic, const int *live, int nslots)
 
 static int auto_map(int tic)
 {
-    if (collapse_at >= 0 && tic >= collapse_at - 70 && tic < collapse_at + 175)
+    // after a collapse, the survivor's map, with the rooms it now remembers
+    if (fold_done >= 0 && tic >= fold_done + 35 && tic < fold_done + 175)
         return 1;
+    if ((fold_tic >= 0 && tic >= fold_tic - 70) || tic < split_until || nstrip > 1)
+        return 0;
     return tic % 1050 >= 280 && tic % 1050 < 385;
 }
 
@@ -570,6 +660,26 @@ int MVD_BeforeTic(int tic, const int *live, int nslots)
         D->want[s] = 0;
     map = manual_map >= 0 ? manual_map : auto_map(tic) && !watching_screen;
 
+    // the strips: before a collapse, every living world (up to eight); after a
+    // fork, until split_until, the two; otherwise only the one watched
+    if (fold_tic >= 0 && tic >= fold_tic - 70 && tic < fold_tic)
+    {
+        int k = 0;
+        strip_open(watched);
+        for (s = 0; s < nslots && nstrip < MAXSTRIP; s++)
+            if (live[s] && s != watched && ++k)
+                strip_open(s);
+    }
+    else
+        for (s = 0; s < nstrip; s++)
+            if (strip[s].slot != watched && (tic >= split_until || !live[strip[s].slot]))
+                strip[s].target = 0;
+    strip_open(watched);
+    for (s = 0; s < nstrip; s++)
+        if (strip[s].slot < nslots && live[strip[s].slot] && strip[s].slot != watched)
+            D->want[strip[s].slot] = 1;
+    (void) collapse_at;
+
     D->want[watched] = map ? 2 : 1;
     t = D->twin[watched];
     if (t >= 0 && t < nslots && live[t])
@@ -607,10 +717,54 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
         return;
     for (s = 0; s < nslots; s++)
         n += live[s];
-    if (b >= 0)
-        memcpy(comp, D->frame[watched][b], sizeof(comp));
+    // ease the strips' widths, drop the closed ones
+    for (s = 0; s < nstrip; s++)
+    {
+        int d = strip[s].target - strip[s].wt;
+        strip[s].wt += d > 18 ? 18 : d < -18 ? -18 : d;
+    }
+    for (s = 0; s < nstrip; )
+        if (strip[s].wt == 0 && strip[s].target == 0 && strip[s].slot != watched)
+        {
+            int j;
+            for (j = s; j < nstrip - 1; j++)
+                strip[j] = strip[j + 1];
+            nstrip--;
+        }
+        else
+            s++;
+    if (nstrip <= 1)
+    {
+        if (b >= 0)
+            memcpy(comp, D->frame[watched][b], sizeof(comp));
+        else
+            memset(comp, 0, sizeof(comp));
+    }
     else
-        memset(comp, 0, sizeof(comp));
+    {
+        // smoothstep each weight, share out the width, copy the middle of each view
+        int e[MAXSTRIP], tot = 0, x0 = 0, i;
+        for (i = 0; i < nstrip; i++)
+        {
+            int w = strip[i].wt;
+            e[i] = w * w * (3 * FULL - 2 * w) / (FULL * FULL);
+            tot += e[i];
+        }
+        for (i = 0; i < nstrip; i++)
+        {
+            int w = tot ? (i == nstrip - 1 ? FW - x0 : FW * e[i] / tot) : 0, y, x;
+            int sb = D->buf[strip[i].slot];
+            const uint8_t *src = sb >= 0 ? D->frame[strip[i].slot][sb] : NULL;
+            int sx = FW / 2 - w / 2;
+            for (y = 0; y < FH; y++)
+                for (x = 0; x < w; x++)
+                    comp[y * FW + x0 + x] = src ? src[y * FW + sx + x] : 0;
+            if (i && w > 0)
+                for (y = 0; y < FH; y++)
+                    comp[y * FW + x0] = 4;      // the seam
+            x0 += w;
+        }
+    }
     // the first time a screen fills a good part of the view, say whose world it shows
     if (b >= 0 && D->screen_cols[watched] >= 2500 && D->twin[watched] >= 0 && D->twin[watched] != shown_twin)
     {
@@ -619,13 +773,17 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
     }
     // what was shown: tic, timeline, a screen shot?, automap?, screen pixels on view
     if (dirlog)
-        fprintf(dirlog, "%d %d %d %d %d\n", tic, watched, watching_screen, D->want[watched] == 2,
-                b >= 0 ? D->screen_cols[watched] : 0);
+        fprintf(dirlog, "%d %d %d %d %d %d\n", tic, watched, watching_screen, D->want[watched] == 2,
+                b >= 0 ? D->screen_cols[watched] : 0, nstrip);
     V_UseBuffer(comp);
     M_snprintf(line, sizeof(line), "TIMELINE %d   %d WORLD%s", watched, n, n == 1 ? "" : "S");
     text(2, 2, line);
-    if (tic < note_until)
+    if (tic >= note_from && tic < note_until)
         text(2, 12, note);
+    if (note[40] && tic >= note_until && tic < note_until + 105)
+        text(2, 12, note + 40);
+    else if (note[40] && tic >= note_until + 105)
+        note[40] = 0;
     V_RestoreBuffer();
 
     if (rec)

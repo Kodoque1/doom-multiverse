@@ -12,8 +12,8 @@ Output:
   timelines[].know: [sector, tic, ...] when this timeline first knew each room
   timelines: one per slot, in lane order (each child placed right after its parent):
      id, parent, born (tic), endTic, end ("end" | "merge" | "death" | "exit" | "collapse"), into
-  collapse: null, or {tic, into, kills: [x, y, ...] monsters the collapse killed,
-            had: [x, y, ...] monsters already dead in the survivor}
+  collapses: [{tic, into, kills: [x, y, ...] monsters the collapse killed,
+               had: [x, y, ...] monsters already dead in the survivor}, ...]
      track: [x0, y0, x1, y1, ...] one point per tic from `born`
      marks: [[tic, kills, health], ...] whenever kills or health change
 """
@@ -69,7 +69,7 @@ def main():
             prev[s] = kh
         last = max(last, t)
     parent, end = {0: -1}, {}
-    collapse = None
+    collapses = {}                          # tic -> that collapse
     own = defaultdict(dict)                 # slot -> {sector: tic it first got there}
     for e in csv.DictReader(open(run + ".events.csv")):
         t, kind, s, o = int(e["tic"]), e["event"], int(e["slot"]), int(e["other"])
@@ -77,11 +77,11 @@ def main():
             own[s].setdefault(int(e["wp"]), t)
             continue
         if kind in ("collapse_kill", "collapse_had"):  # other = x, wp = y of a monster
-            collapse = collapse or dict(tic=t, into=s, kills=[], had=[])
-            collapse["kills" if kind == "collapse_kill" else "had"].extend([o, int(e["wp"])])
+            K = collapses.setdefault(t, dict(tic=t, into=s, kills=[], had=[]))
+            K["kills" if kind == "collapse_kill" else "had"].extend([o, int(e["wp"])])
             continue
         if kind == "collapse":
-            collapse = collapse or dict(tic=t, into=o, kills=[], had=[])
+            collapses.setdefault(t, dict(tic=t, into=o, kills=[], had=[]))
             end[s] = (t, kind, o)
             continue
         if kind == "fork":
@@ -121,7 +121,7 @@ def main():
                         end=kind, into=o, track=track[s], marks=marks[s],
                         know=[v for sec, t in sorted(know[s].items()) for v in (sec, t)]))
     json.dump(dict(name=name, tics=last + 1, bounds=bounds, walls=walls, doors=doors,
-                   monsters=monsters, collapse=collapse,
+                   monsters=monsters, collapses=[collapses[k] for k in sorted(collapses)],
                    wsec=wsec if any(own.values()) else None, dsec=dsec if any(own.values()) else None,
                    timelines=out), sys.stdout, separators=(",", ":"))
 

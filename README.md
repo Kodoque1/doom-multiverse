@@ -3,10 +3,13 @@
 Doom universes that `fork(2)` when the player hesitates, run side by side, merge
 back when they become the same world, and collapse into one.
 
-**[Watch the 36-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. The
+**[Watch the 34-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. The
 screens on the walls show the view from the timeline that took the other way,
-live; the automap shows every other timeline's marine; at tic 4000 the 32 worlds
-collapse into one.
+live; the automap shows every other timeline's marine; at a fork the picture
+tears in two; at tic 4000 the 30 worlds, side by side, fold into one.
+**[And the 26-second one](media/folding.mp4)**: the multiverse that folds again
+and again: three worlds explore, fold into the one that saw the most, which
+forks again.
 
 ## What it does
 
@@ -28,7 +31,9 @@ This is [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with 
   they all descend from one level load. The survivor reads the others' monsters
   and memories in place (`process_vm_readv`, the primitive behind whitequark's
   [unfork](https://github.com/whitequark/unfork)) and inherits their kills and
-  every room they saw.
+  every room they saw: only facts that cannot contradict each other, so the
+  union never conflicts. It can fold again and again: grow, explore, fold, fork
+  again.
 - **Watching from inside.** A window on one timeline: wall screens that look
   into its twin (the marine stops to look at them), an automap with the other
   timelines' marines, and a director that cuts to whichever timeline is looking
@@ -39,9 +44,9 @@ This is [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with 
 | | |
 |---|---|
 | timelines | 36 (35 forks); every one finished the level, none died |
-| first exit | tic 3753; tic 4746 for one marine that never forks |
-| collapse | 32 worlds into one: 589 memory reads, 15 ms |
-| memory | 32 worlds in 26.5 MB; as 32 copies, 518 MB. A world costs ~85 pages of its own |
+| first exit | tic 3753; folding at 3 worlds, tic 2709; tic 4745 for one marine that never forks |
+| collapse | 30 worlds into one: 552 memory reads, 18 ms |
+| memory | 29 worlds in 25 MB; as 29 copies, 470 MB. A world costs ~82 pages of its own |
 | moves like | the players in Freedoom's own demos: its view reverses 0.80 times a second, theirs 0.18 to 0.88 |
 
 Runs are deterministic: the same command gives byte-identical logs, whether or

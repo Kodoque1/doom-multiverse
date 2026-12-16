@@ -23,6 +23,8 @@
 //   -mvmode tree   -mvrun TICS   -mvnomerge (log would-be merges, keep both running)
 //   -mvmax N   at most N live timelines (default 64): past it the bot decides alone
 //   -mvcollapse TIC   at that tic, collapse every universe into the best one (see below)
+//   -mvcollapseat N   fold whenever N universes have been alive for a while (-mvcollapseage
+//                     TICS, default 525: 15 s), and let the survivor fork again
 //     -mvout PREFIX  (writes PREFIX.pos.csv and PREFIX.events.csv)
 //
 
@@ -569,14 +571,33 @@ static void trace_live(int nslots, const int *live, int tag)
 
 static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
 {
+    static uint8_t mind[MV_SLOTS][NAV_MAXSEC];
+    static int known[MV_SLOTS];
     thinker_t *th;
     int s, best = -1, n = 0, total = 0, union_dead = 0, best_dead = 0, reads = 0;
 
+    // The brains first. The bot's memory is a static of this program, so it sits
+    // at the same address in every timeline, the ancestor included: read it there.
+    // The survivor is the one that has seen the most of the level (then: the most
+    // kills, the most health) - the furthest along.
     for (s = 0; s < nslots; s++)
-        if (live[s] && S->s[s].health > 0
-            && (best < 0 || S->s[s].kills > S->s[best].kills
-                || (S->s[s].kills == S->s[best].kills && S->s[s].health > S->s[best].health)))
+    {
+        known[s] = 0;
+        if (!live[s] || S->s[s].health <= 0)
+            continue;
+        memset(mind[s], 0, NAV_MAXSEC);
+        if (nav_mode && mv_peek(S->s[s].pid, Nav_Visited(), mind[s], NAV_MAXSEC) == 0)
+        {
+            int k;
+            for (k = 0; k < NAV_MAXSEC; k++)
+                known[s] += mind[s][k] != 0;
+            reads++;
+        }
+        if (best < 0 || known[s] > known[best]
+            || (known[s] == known[best] && (S->s[s].kills > S->s[best].kills
+                || (S->s[s].kills == S->s[best].kills && S->s[s].health > S->s[best].health))))
             best = s;
+    }
     if (best < 0)
         return -1;
 
@@ -607,19 +628,15 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
             S->collapse_addr[S->ncollapse++] = (uintptr_t) m;
     }
 
-    // The brains too. The bot's memory is a static of this program, so it sits at
-    // the same address in every timeline, the ancestor included: read it there.
+    // what the others saw: the union of their memories
     memset(S->brain, 0, sizeof(S->brain));
     if (nav_mode)
         for (s = 0; s < nslots; s++)
-            if (live[s] && s != best)
+            if (live[s] && s != best && S->s[s].health > 0)
             {
-                uint8_t v[NAV_MAXSEC];
                 int k;
-                if (mv_peek(S->s[s].pid, Nav_Visited(), v, sizeof(v)) == 0)
-                    for (k = 0; k < NAV_MAXSEC; k++)
-                        S->brain[k] |= v[k];
-                reads++;
+                for (k = 0; k < NAV_MAXSEC; k++)
+                    S->brain[k] |= mind[s][k];
             }
 
     if (MVT_On())
@@ -641,6 +658,7 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
         }
     for (s = 0; s < S->collapsed; s++)
         if (fev) fprintf(fev, "%d,collapse_kill,%d,%d,%d\n", tic, best, S->collapse_x[s], S->collapse_y[s]);
+    if (fev) fprintf(fev, "%d,collapse_reads,%d,%d,%d\n", tic, best, reads, n + 1);
     printf("collapse at tic %d: %d universes into timeline %d (%d memory reads). It had killed %d of "
            "%d monsters; the union of all universes, %d; the collapse killed %d more. "
            "It inherited the memory of %d rooms it had never been in.\n",
@@ -658,6 +676,7 @@ void MV_Tree(void)
     static join_t joins[MV_SLOTS];
     int nslots = 1, njoins = 0, tic, p, i, run = 1400;
     int forks = 0, merges = 0, deaths = 0, exits = 0, peak = 1, collapse_at = -1, maxlive = 64;
+    int collapse_live = 0, collapses = 0, collapse_age = 525, full_since = -1;
     static int was_doubting[MV_SLOTS];
     static uint8_t seen[MV_SLOTS][NAV_MAXSEC];   // where each timeline has been (for the viewer)
     FILE *fpos = NULL, *fev = NULL;
@@ -672,6 +691,12 @@ void MV_Tree(void)
         maxlive = atoi(myargv[p + 1]);
     if ((p = M_CheckParmWithArgs("-mvcollapse", 1)))
         collapse_at = atoi(myargv[p + 1]);
+    if ((p = M_CheckParmWithArgs("-mvcollapseat", 1)))
+        collapse_live = atoi(myargv[p + 1]);
+    if ((p = M_CheckParmWithArgs("-mvcollapseage", 1)))
+        collapse_age = atoi(myargv[p + 1]);
+    if (collapse_live > 1 && maxlive > collapse_live)
+        maxlive = collapse_live;    // full: no more forks until it folds
     if ((p = M_CheckParmWithArgs("-mvout", 1)))
     {
         char path[512];
@@ -759,7 +784,10 @@ void MV_Tree(void)
 
     for (tic = 0; tic < run; tic++)
     {
-        int n = 0, s;
+        int n = 0, s, startlive = 0;
+
+        for (s = 0; s < nslots; s++)
+            startlive += live[s];
 
         if (!MVD_BeforeTic(tic, live, nslots))
             break;              // the viewer closed the window
@@ -893,7 +921,11 @@ void MV_Tree(void)
             }
         }
 
-        if (tic == collapse_at)
+        // -mvcollapseat N: the multiverse folds whenever it holds N worlds, then
+        // the survivor forks again - explore, fold what was learnt, explore again
+        if (collapse_live > 1)
+            full_since = startlive < collapse_live ? -1 : full_since < 0 ? tic : full_since;
+        if (tic == collapse_at || (full_since >= 0 && tic - full_since >= collapse_age))
         {
             struct timespec t0, t1;
             int b, k;
@@ -901,6 +933,10 @@ void MV_Tree(void)
             b = mv_collapse(nslots, live, tic, fev);
             clock_gettime(CLOCK_MONOTONIC, &t1);
             MVT_Cost(tic, "collapse", (t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec), b);
+            collapses += b >= 0;
+            full_since = -1;
+            if (b >= 0)
+                MVD_FoldResult(b, startlive, S->inherited, S->collapsed);
             // what the survivor now knows: the rooms the others walked through
             if (b >= 0 && nav_mode)
                 for (k = 0; k < NAV_MAXSEC; k++)
@@ -933,6 +969,7 @@ void MV_Tree(void)
             if (trace_writes && live[0])
                 MVT_Writes(tic, S->s[0].pid);
         }
+        MVD_FoldAt(full_since >= 0 ? full_since + collapse_age : collapse_at > tic ? collapse_at : -1);
         MVD_AfterTic(tic, live, nslots);
         while (waitpid(-1, NULL, WNOHANG) > 0)
             ;
@@ -952,7 +989,10 @@ void MV_Tree(void)
                 sem_post(&S->s[s].go);
             }
         printf("tree: %d tics, %d timelines created, %d forks, %d merges, %d deaths, %d exits, "
-               "%d alive at the end (peak %d)\n", tic, nslots, forks, merges, deaths, exits, alive, peak);
+               "%d alive at the end (peak %d)%s\n", tic, nslots, forks, merges, deaths, exits, alive, peak,
+               collapses > 1 ? "" : "");
+        if (collapses > 1)
+            printf("      %d collapses\n", collapses);
     }
     if (fpos) fclose(fpos);
     if (fev) fclose(fev);

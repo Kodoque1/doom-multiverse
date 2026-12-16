@@ -37,6 +37,7 @@ header p{margin:0;color:var(--mute);max-width:70ch}
   <button data-run="galton_danger" aria-pressed="false">With monsters</button>
   <button data-run="galton_collapse" aria-pressed="false">Collapse</button>
   <button data-run="fd2map01" aria-pressed="false">Freedoom MAP01</button>
+  <button data-run="fd2map01_folds" aria-pressed="false">MAP01, folding</button>
 </div>
 
 <style>
@@ -81,7 +82,7 @@ header p{margin:0;color:var(--mute);max-width:70ch}
   <div class="fig f"><b id="nFought">0</b><span>alive and have fought</span></div>
   <div class="fig" id="figW"><b id="nWithout">32</b><span>alive at the end without merging</span></div>
   <div class="fig x" id="figX" hidden><b id="nExit">0</b><span>finished the level</span></div>
-  <div class="fig c" id="figC" hidden><b id="nCollapse">0</b><span>monsters killed by the collapse</span></div>
+  <div class="fig c" id="figC" hidden><b id="nCollapse">0</b><span>monsters killed by collapses</span></div>
 </div>
 
 <style>
@@ -113,8 +114,9 @@ header p{margin:0;color:var(--mute);max-width:70ch}
 const RUNS = {
   diamond: {name: "Diamond", note: "Three corridors from one room rejoin through a single teleporter pad. The bot forks into all three. Left and right land on the pad at the same tic in identical worlds and merge. The middle corridor holds an armor bonus, so its world differs and it stays apart."},
   galton: {name: "Galton board", note: "Six layers of rooms. Each room's left exit teleports to one room of the next layer and its right exit to the neighbouring room. Every history that reaches a room has turned left and right the same number of times, so all of them land there at the same tic, as the same world, and merge. 32 paths, 6 worlds."},
-  fd2map01: {name: "Freedoom MAP01", title: "A real level, played to the exit by 89 timelines", note: "Freedoom 2's first map, with no hand-made route: the bot finds its way through convex cells cut from the level's own geometry. It opens doors, calls lifts and waits for them, presses the switches it finds, walks through teleporters, and heads for the nearest room it has not seen. Only when nothing else is left does it go for the exit switch. When two goals are about as near but lie in different directions, it hesitates, looking one way then the other, and the universe forks; each copy remembers which way it went and leaves the other goal to its other self. At tic 4000 the 32 timelines collapse into one, which inherits every room its other selves had seen, then forks again. Violet diamonds: a timeline pressed the exit and finished the level. The first does it at tic 7089; a single marine, never forking, needs until tic 7269. The automap shows only the rooms a timeline has seen, as Doom's does. Point at one to see its map."},
-  galton_collapse: {name: "Collapse", title: "17 worlds collapse into one", note: "The run with monsters again, until tic 480. Then every universe collapses into the one that killed most. The process that loaded the level and forked the first timeline is the common ancestor of all of them, so every monster sits at the same address in every universe. It reads each universe's copy in place, with process_vm_readv, the primitive behind whitequark's unfork. Any monster dead somewhere dies in the survivor, by Doom's own rules, where it stands. The survivor had killed 4 of the 6 monsters, the collapse adds the other 2, and one world is left. Unlike a merge, this is a deliberate rewrite of history."},
+  fd2map01: {name: "Freedoom MAP01", title: "A real level, played to the exit by 34 timelines", note: "Freedoom 2's first map, with no hand-made route: the bot finds its way through convex cells cut from the level's own geometry. It opens doors, calls lifts, presses the switches it finds, walks through teleporters, grabs what it needs, and heads for the nearest place it has not seen. Only when nothing else is left does it go for the exit switch. When two goals lie in different directions, it hesitates, looking one way then the other, and the universe forks; each copy leaves the other goal, and the doorway its other self went through, to its other self. At tic 4000 the 30 timelines collapse into the one that has seen the most, which inherits every room its other selves had seen. Violet diamonds: a timeline pressed the exit. The first does it at tic 3753; a single marine, never forking, needs until tic 4745. The automap shows only the rooms a timeline has seen, as Doom's does. Point at one to see its map."},
+  fd2map01_folds: {name: "MAP01, folding", title: "Three worlds, folded twice", note: "The same level, but the multiverse is never allowed past three worlds. Once it holds three, they explore for fifteen seconds, then fold into the one that has seen the most: it inherits the rooms the others saw and the monsters they killed, nothing else (its own body, ammo and doors stay its own, so nothing can contradict). Then it forks again at its next doubt. At the first fold it remembers 9 rooms more, at the second 15. The survivor reaches the exit at tic 2709, against 3753 for the first of 36 timelines that never fold, and 4745 for one marine alone."},
+  galton_collapse: {name: "Collapse", title: "17 worlds collapse into one", note: "The run with monsters again, until tic 480. Then every universe collapses into the one that killed most (on a map with rooms to see, the one that has seen most). The process that loaded the level and forked the first timeline is the common ancestor of all of them, so every monster sits at the same address in every universe. It reads each universe's copy in place, with process_vm_readv, the primitive behind whitequark's unfork. Any monster dead somewhere dies in the survivor, by Doom's own rules, where it stands. The survivor had killed 4 of the 6 monsters, the collapse adds the other 2, and one world is left. Unlike a merge, this is a deliberate rewrite of history."},
   galton_danger: {name: "With monsters", note: "The same board, but three rooms hold two zombiemen each. A timeline that fought carries the corpses, the spent bullets and the damage for ever, so it never merges with one that did not fight: history now matters, and 32 paths end as 17 worlds."}
 };
 const C = {collapse:"#8fb8ff", wall:"#e03a2f", door:"#7d6f36", tl:"#f2f2f2", fought:"#f5b23a", merge:"#3ccf6e", dead:"#ff5a4f", exit:"#c48cff", grid:"#1b1b1f"};
@@ -131,6 +133,7 @@ function prep(d) {
     const k = L.marks.find(m => m[1] > 0);
     L.fought = k ? k[0] : Infinity;
   });
+  d.collapses = d.collapses || (d.collapse ? [d.collapse] : []);
   d.byId = {};
   d.timelines.forEach(L => d.byId[L.id] = L);
   if (d.wsec) {
@@ -198,9 +201,11 @@ function drawMap() {
   if (run.wsec) {
     // Doom's automap draws only what has been seen: whose map is shown is the
     // timeline you point at, else the survivor of a collapse, else everyone's
-    const F = sel >= 0 ? run.timelines[sel] : run.collapse ? run.byId[run.collapse.into] : null;
+    // (after a collapse: the survivor of the latest one)
+    const KL = lastCollapse(t), K0 = run.collapses[run.collapses.length - 1];
+    const F = sel >= 0 ? run.timelines[sel] : KL ? run.byId[KL.into] : K0 && t < K0.tic && run.collapses.length === 1 ? run.byId[K0.into] : null;
     const known = sec => { const k = F ? F.knows.get(sec) : run.first.get(sec); return k !== undefined && k <= t ? k : -1; };
-    const K = run.collapse, fresh = k => K && F && F.id === K.into && k === K.tic && t < K.tic + 70;
+    const K = KL, fresh = k => K && F && F.id === K.into && k === K.tic && t < K.tic + 70;
     const seg = (arr, i, col, lw) => { const a = P(arr[i], arr[i + 1]), b = P(arr[i + 2], arr[i + 3]); g.strokeStyle = col; g.lineWidth = lw; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); };
     for (let i = 0, j = 0; i < run.doors.length; i += 4, j += 2) {
       const k = Math.max(known(run.dsec[j]), known(run.dsec[j + 1]));
@@ -216,15 +221,14 @@ function drawMap() {
   }
   // monsters where the map places them, as the automap's cheat view draws them
   g.fillStyle = C.wall;
-  const gone = new Set();     // after the collapse: every monster dead in the one world left
-  if (run.collapse && t >= run.collapse.tic) {
-    const K = run.collapse;
+  const gone = new Set();     // after a collapse: every monster dead in the one world left
+  const KL = lastCollapse(t);
+  for (const K of run.collapses) if (t >= K.tic)
     for (const a of [K.kills, K.had]) for (let i = 0; i < a.length; i += 2) gone.add(a[i] + "," + a[i + 1]);
-    for (let i = 0; i < K.had.length; i += 2) {
-      const [x, y] = P(K.had[i], K.had[i + 1]);
-      g.strokeStyle = C.fought; g.lineWidth = 1.6;
-      g.beginPath(); g.moveTo(x - 5, y - 5); g.lineTo(x + 5, y + 5); g.moveTo(x + 5, y - 5); g.lineTo(x - 5, y + 5); g.stroke();
-    }
+  if (KL) for (let i = 0; i < KL.had.length; i += 2) {
+    const [x, y] = P(KL.had[i], KL.had[i + 1]);
+    g.strokeStyle = C.fought; g.lineWidth = 1.6;
+    g.beginPath(); g.moveTo(x - 5, y - 5); g.lineTo(x + 5, y + 5); g.moveTo(x + 5, y - 5); g.lineTo(x - 5, y + 5); g.stroke();
   }
   for (let i = 0; i < run.monsters.length; i += 2) {
     if (gone.has(run.monsters[i] + "," + run.monsters[i + 1])) continue;
@@ -255,12 +259,11 @@ function drawMap() {
     if (L.end === "death" && t >= L.endTic) ring(g, P(...pos(L, L.endTic)), 5, C.dead, 1);
     if (L.end === "exit" && t >= L.endTic) diamond(g, P(...pos(L, L.endTic)), 5, C.exit, 1);
   }
-  const K = run.collapse;
-  if (K && t >= K.tic) {
+  for (const K of run.collapses) if (t >= K.tic) {
     // the collapse: every other universe's marine pulled to the survivor, the
     // monsters it inherits falling where they stand
     const a = 1 - (t - K.tic) / 40, sv = P(...pos(run.byId[K.into], K.tic));
-    if (a > 0) for (const L of run.timelines) if (L.end === "collapse") {
+    if (a > 0) for (const L of run.timelines) if (L.end === "collapse" && L.endTic === K.tic) {
       const p = P(...pos(L, K.tic));
       g.globalAlpha = a; g.strokeStyle = C.collapse; g.lineWidth = 1.2;
       g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(sv[0], sv[1]); g.stroke();
@@ -279,6 +282,11 @@ function drawMap() {
     g.fillStyle = t >= L.fought ? C.fought : C.tl;
     g.beginPath(); g.arc(p[0], p[1], L.lane === sel ? 5.5 : 3.6, 0, 7); g.fill();
   }
+}
+function lastCollapse(t) {
+  let K = null;
+  for (const k of run.collapses) if (t >= k.tic) K = k;
+  return K;
 }
 function ring(g, p, r, col, a) {
   g.globalAlpha = Math.max(0, a); g.strokeStyle = col; g.lineWidth = 1.6;
@@ -353,9 +361,8 @@ function figures() {
   $("nForks").textContent = forkTics.size;
   $("nMerges").textContent = m;
   $("nFought").textContent = fo;
-  const K = run.collapse;
-  $("figC").hidden = !K;
-  if (K) $("nCollapse").textContent = t >= K.tic ? K.kills.length / 2 : 0;
+  $("figC").hidden = !run.collapses.length;
+  $("nCollapse").textContent = run.collapses.reduce((n, K) => n + (t >= K.tic ? K.kills.length / 2 : 0), 0);
   $("clock").textContent = "tic " + Math.round(t) + " · " + (t / 35).toFixed(1) + " s";
   scrub.value = Math.round(t);
 }

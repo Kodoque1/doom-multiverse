@@ -106,6 +106,7 @@ static struct
     int      hold_t;             // tics the view has held still while slightly off
     int      item_t, item_calm;  // tics spent going for an item; tics to ignore items
     int      item_x, item_y;     // the item it is going for (items do not move)
+    int      away[4], away_until[4];  // doorways+1 its other selves went through: theirs for now
     int      lift_off;           // stepping off a lift to walk back on over its trigger
     int      square;             // doorway+1 it steps out in front of; -(doorway+1): done
     int      square_t;           // tics spent stepping out
@@ -813,6 +814,26 @@ static int is_lift_switch(int i)
     return 0;
 }
 
+// Does the way to this cell go through a doorway one of its other selves took
+// at the fork? That side of the junction is theirs to explore for a while.
+static int theirs(int cell)
+{
+    int c = cell, i, any = 0;
+
+    for (i = 0; i < 4; i++)
+        any |= nb.away[i] && leveltime < nb.away_until[i];
+    if (!any)
+        return 0;
+    while (prevc[c] >= 0)
+    {
+        for (i = 0; i < 4; i++)
+            if (nb.away[i] == prevp[c] + 1 && leveltime < nb.away_until[i])
+                return 1;
+        c = prevc[c];
+    }
+    return 0;
+}
+
 // Turning round is not free: a player keeps going roughly the way they face.
 // A goal whose way leaves behind it costs up to 256 units more.
 static int turn_cost(int cell)
@@ -853,11 +874,11 @@ static int choose(void)
         // pass 0: its own rooms and switches; 1: also the ones it left to its
         // other self; 2: the exit
         for (s = 0; s < numsectors && s < NAV_MAXSEC && pass < 2; s++)
-            if (!nb.visited[s] && (pass || !nb.ceded[s]))
+            if (!nb.visited[s] && (pass || (!nb.ceded[s] && !theirs(best_cell_of(s)))))
                 CONSIDER(s, best_cell_of(s));
         for (s = 0; s < nsw; s++)
             if (!nb.pressed[s] && !is_lift_switch(s) && (pass == 2) == is_exit(s)
-                && (pass || !nb.sw_ceded[s]))
+                && (pass || (!nb.sw_ceded[s] && (sw[s].cell < 0 || !theirs(sw[s].cell)))))
                 CONSIDER(SW_BASE + s, sw[s].cell);
     }
 #undef CONSIDER
@@ -899,14 +920,27 @@ void Nav_Take(int option, int k)
     NAVLOG("tic %d goal %d (option %d of %d)\n", leveltime, nb.goal, option, k);
     if (k > 1)
     {
+        int mine1, mine2;
+
+        first_steps(goal_cell(nb.opt[option]), &mine1, &mine2);
         for (i = 0; i < nb.nopt; i++)
             if (i != option)
             {
-                // that one is my other self's
+                int q1, q2, j;
+                // that one is my other self's - and so, for half a minute, is
+                // the doorway its way leaves by
                 if (nb.opt[i] >= SW_BASE)
                     nb.sw_ceded[nb.opt[i] - SW_BASE] = 1;
                 else
                     nb.ceded[nb.opt[i]] = 1;
+                first_steps(goal_cell(nb.opt[i]), &q1, &q2);
+                if (q1 >= 0 && q1 != mine1)
+                {
+                    for (j = 0; j < 3 && nb.away[j] && leveltime < nb.away_until[j]; j++)
+                        ;
+                    nb.away[j] = q1 + 1;
+                    nb.away_until[j] = leveltime + 1050;
+                }
             }
         if (nb.depth < 32)
             nb.lineage |= (uint32_t) option << nb.depth;
@@ -1750,6 +1784,10 @@ int Nav_Inherit(const uint8_t *visited)
         }
     if (nb.goal >= 0 && nb.goal < SW_BASE && nb.visited[nb.goal])
         nb.goal = -1;       // it now remembers that room: choose again
+    // its other selves are gone: what it left to them is its own again
+    memset(nb.ceded, 0, sizeof(nb.ceded));
+    memset(nb.sw_ceded, 0, sizeof(nb.sw_ceded));
+    memset(nb.away, 0, sizeof(nb.away));
     return n;
 }
 

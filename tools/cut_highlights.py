@@ -10,7 +10,7 @@ The recording has one frame per tic. The reel keeps, in order:
   - the best screen shots (default 6): the runs where the watched marine has a
     screen in view, ranked by how big the screen gets, each cut around that
     frame (sprites drawn in front of a screen are not known to the count)
-  - the collapse, on the automap
+  - every collapse: the worlds side by side, the fold, the survivor's map
   - a watched marine leaving the level
 """
 import csv
@@ -23,7 +23,7 @@ import tempfile
 def main():
     rec, dirlog, run, out = sys.argv[1:5]
     nshots = int(sys.argv[5]) if len(sys.argv) > 5 else 6
-    rows = [list(map(int, l.split())) for l in open(dirlog)]          # tic watched screen map pixels
+    rows = [list(map(int, l.split()))[:5] for l in open(dirlog)]      # tic watched screen map pixels [strips]
     events = list(csv.DictReader(open(run + ".events.csv")))
     last = rows[-1][0]
     segs = []
@@ -50,7 +50,7 @@ def main():
         elif sc:
             cur = {"a": t, "b": t, "w": w, "px": px, "peak": t, "sum": px}
             shots.append(cur)
-    shots = [s for s in shots if s["b"] - s["a"] >= 35 and s["px"] >= 8000]
+    shots = [s for s in shots if s["b"] - s["a"] >= 35 and s["px"] >= 4000]
     shots.sort(key=lambda s: -s["px"])
     picked = []
     for s in shots:
@@ -61,9 +61,9 @@ def main():
             break
     segs += picked
 
-    col = [int(e["tic"]) for e in events if e["event"] == "collapse"]
-    if col:
-        segs.append((col[0] - 60, min(last, col[0] + 170)))
+    # every collapse: the strips opening, the fold, what it inherited, its map
+    for c in sorted({int(e["tic"]) for e in events if e["event"] == "collapse"}):
+        segs.append((c - 80, min(last, c + 180)))
     watched = {t: w for t, w, sc, mp, px in rows}
     for e in events:
         t = int(e["tic"])

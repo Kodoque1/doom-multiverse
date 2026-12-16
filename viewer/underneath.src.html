@@ -38,6 +38,7 @@ nav button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
 <script>
 const DATA = /*DATA*/null;
 const LV = DATA.level, SM = DATA.small, MEM = LV.mem;
+const NW = Math.max(...MEM.own.map(r => r[1].length));   // the most worlds memory was sampled with
 const glc = document.getElementById("gl"), ov = document.getElementById("ov"), g = ov.getContext("2d");
 // One meaning per colour, everywhere: ink = a world; amber = a page one world
 // alone owns; blue = a read from outside; green = equal.
@@ -332,7 +333,7 @@ function drawRiver(T, live) {
   if (!phone) text("shared by every world", r.x + 6, r.y + r.h - 6, {size: 11});
 }
 // Now: filled, the memory the worlds use; outline, what real copies would use. One scale throughout.
-const CAP = 32 * MEM.n * 1.02;
+const CAP = NW * MEM.n * 1.02;
 function drawBar(used, copies, n) {
   const b = L.bar, sc = b.w / CAP;
   g.strokeStyle = C.frame; g.lineWidth = 1; g.strokeRect(b.x + .5, b.y + .5, Math.max(1, copies * sc - 1), b.h - 1);
@@ -448,7 +449,7 @@ const sweep = (a, b, secs) => t => lerp(a, b, ease(t / secs));
 const scenes = [
 {
   title: "The multiverse, from underneath",
-  detail: "What the kernel does while 32 Dooms play one level.",
+  detail: "What the kernel does while " + NW + " Dooms play one level.",
   dur: 5, box: "full", targets: () => GLV.pts, minExt: 100,
   trail: t => ({T: LV.end * ease(t / 4.5), window: 1e9, fade: false, alpha: 0.2, width: 1.2}),
   draw() {}
@@ -501,13 +502,13 @@ const scenes = [
   }
 },
 {
-  title: "32 worlds, " + MB(RMAX / 1.04),
-  detail: "One square: one page a world alone owns. As copies: " + MB(32 * MEM.n) + ".",
+  title: NW + " worlds, " + MB(RMAX / 1.04),
+  detail: "One square: one page a world alone owns. As copies: " + MB(NW * MEM.n) + ".",
   dur: 8, T: sweep(FORK2 - 4, KT - 10, 7.5), minExt: 1700, river: true,
   draw(T) { drawLevel(T, {slab: true}); }
 },
 {
-  title: "Collapse: 589 reads",
+  title: "Collapse: " + LV.events.collapse[2] + " reads",
   detail: "Every object sits at the same address in every world. The survivor reads them all.",
   dur: 4, T: t => KT - 10 + t * 16, minExt: 1700, river: true,
   draw(T) { drawLevel(T, {slab: true}); }
