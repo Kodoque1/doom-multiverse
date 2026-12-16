@@ -21,6 +21,7 @@
 //   - one whose marine dies ends there.
 //
 //   -mvmode tree   -mvrun TICS   -mvnomerge (log would-be merges, keep both running)
+//   -mvcollapse TIC   at that tic, collapse every universe into the best one (see below)
 //     -mvout PREFIX  (writes PREFIX.pos.csv and PREFIX.events.csv)
 //
 
@@ -34,6 +35,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include <sys/uio.h>
 
 #include "doomdef.h"
 #include "doomstat.h"
@@ -334,7 +336,9 @@ static uint32_t mv_canon(void)
 
 #define MV_SLOTS 2048
 
-enum { CMD_STEP, CMD_FORK, CMD_EXIT };
+enum { CMD_STEP, CMD_FORK, CMD_EXIT, CMD_COLLAPSE };
+
+#define MV_COLLAPSE_MAX 1024
 
 typedef struct
 {
@@ -343,12 +347,19 @@ typedef struct
     int      event;                        // timeline -> coordinator
     uint32_t canon;
     int      wp, x, y, health, kills;
+    pid_t    pid;
 } mv_slot_t;
 
 typedef struct
 {
     sem_t     done;
     mv_slot_t s[MV_SLOTS];
+
+    // collapse mailbox: the coordinator lists the monsters dead in some other
+    // universe; the survivor kills them and reports where they fell
+    int       ncollapse, collapsed;
+    uintptr_t collapse_addr[MV_COLLAPSE_MAX];
+    int       collapse_x[MV_COLLAPSE_MAX], collapse_y[MV_COLLAPSE_MAX];
 } mv_shared_t;
 
 static mv_shared_t *S;
@@ -361,6 +372,7 @@ static void tl_publish(int me, int event)
     mobj_t *mo = players[0].mo;
 
     s->event = event;
+    s->pid = getpid();
     s->wp = bot_wp;
     s->x = mo->x >> FRACBITS;
     s->y = mo->y >> FRACBITS;
@@ -406,6 +418,34 @@ static void tl_loop(int me)
                 sem_post(&S->done);
                 break;
 
+            case CMD_COLLAPSE:
+                // This universe survives the collapse and inherits every kill made
+                // in the others. Each address the coordinator sends is a monster
+                // that exists here too - same allocation, same address, since
+                // every timeline descends from one level load - and that some other
+                // universe killed. It dies here by Doom's own rules, where it
+                // stands, credited to the marine.
+                S->collapsed = 0;
+                for (i = 0; i < S->ncollapse; i++)
+                {
+                    mobj_t *m = (mobj_t *) S->collapse_addr[i];
+                    thinker_t *th;
+
+                    for (th = thinkercap.next; th != &thinkercap; th = th->next)
+                        if (th == &m->thinker)
+                            break;
+                    if (th == &thinkercap || th->function.acp1 != (actionf_p1) P_MobjThinker
+                        || !(m->flags & MF_COUNTKILL) || m->health <= 0)
+                        continue;
+                    S->collapse_x[S->collapsed] = m->x >> FRACBITS;
+                    S->collapse_y[S->collapsed] = m->y >> FRACBITS;
+                    S->collapsed++;
+                    P_DamageMobj(m, NULL, players[0].mo, m->health);
+                }
+                tl_publish(me, EV_NONE);
+                sem_post(&S->done);
+                break;
+
             case CMD_STEP:
                 event = bot_think(&tree_cmds[0]);
                 if (event != EV_DEAD)
@@ -425,6 +465,93 @@ static void tl_loop(int me)
     }
 }
 
+// ---------------------------------------------------------------- collapse
+//
+// The coordinator is the common ancestor of every timeline: it loaded the level
+// and forked the trunk before tic 0, and has not moved since. So its own thinker
+// list names, at their addresses, every monster of the level - and in every
+// timeline those monsters sit at the same addresses. It reads each universe's
+// copy of each monster in place with process_vm_readv (the primitive behind
+// whitequark's unfork), finds the ones that some universe killed, and hands that
+// list to the survivor.
+
+static int mv_peek(pid_t pid, const void *addr, void *buf, size_t n)
+{
+    struct iovec l = { buf, n }, r = { (void *) addr, n };
+    return process_vm_readv(pid, &l, 1, &r, 1, 0) == (ssize_t) n ? 0 : -1;
+}
+
+static int mv_dead_in(pid_t pid, mobj_t *m)
+{
+    mobj_t c;
+
+    if (mv_peek(pid, m, &c, sizeof(c)) != 0)
+        return 0;
+    // a corpse stays allocated; a monster freed on death (no corpse) no longer
+    // holds a mobj of its type at that address - in vanilla a counted monster
+    // only goes away by dying
+    return c.thinker.function.acp1 != (actionf_p1) P_MobjThinker || c.type != m->type
+           || c.health <= 0;
+}
+
+static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
+{
+    thinker_t *th;
+    int s, best = -1, n = 0, total = 0, union_dead = 0, best_dead = 0, reads = 0;
+
+    for (s = 0; s < nslots; s++)
+        if (live[s] && S->s[s].health > 0
+            && (best < 0 || S->s[s].kills > S->s[best].kills
+                || (S->s[s].kills == S->s[best].kills && S->s[s].health > S->s[best].health)))
+            best = s;
+    if (best < 0)
+        return -1;
+
+    S->ncollapse = 0;
+    for (th = thinkercap.next; th != &thinkercap; th = th->next)
+    {
+        mobj_t *m = (mobj_t *) th;
+        int any = 0, mine;
+
+        if (th->function.acp1 != (actionf_p1) P_MobjThinker || !(m->flags & MF_COUNTKILL))
+            continue;
+        total++;
+        for (s = 0; s < nslots; s++)
+            if (live[s] && s != best)
+            {
+                any |= mv_dead_in(S->s[s].pid, m);
+                reads++;
+            }
+        mine = mv_dead_in(S->s[best].pid, m);
+        best_dead += mine;
+        if (mine && fev)    // already dead in the survivor (position as the ancestor has it)
+            fprintf(fev, "%d,collapse_had,%d,%d,%d\n", tic, best, m->x >> FRACBITS, m->y >> FRACBITS);
+        union_dead += mine || any;
+        if (any && !mine && S->ncollapse < MV_COLLAPSE_MAX)
+            S->collapse_addr[S->ncollapse++] = (uintptr_t) m;
+    }
+
+    S->s[best].cmd = CMD_COLLAPSE;
+    sem_post(&S->s[best].go);
+    sem_wait(&S->done);
+
+    for (s = 0; s < nslots; s++)
+        if (live[s] && s != best)
+        {
+            if (fev) fprintf(fev, "%d,collapse,%d,%d,0\n", tic, s, best);
+            live[s] = 0;
+            S->s[s].cmd = CMD_EXIT;
+            sem_post(&S->s[s].go);
+            n++;
+        }
+    for (s = 0; s < S->collapsed; s++)
+        if (fev) fprintf(fev, "%d,collapse_kill,%d,%d,%d\n", tic, best, S->collapse_x[s], S->collapse_y[s]);
+    printf("collapse at tic %d: %d universes into timeline %d (%d memory reads). It had killed %d of "
+           "%d monsters; the union of all universes, %d; the collapse killed %d more.\n",
+           tic, n + 1, best, reads, best_dead, total, union_dead, S->collapsed);
+    return best;
+}
+
 // ---------------------------------------------------------------- coordinator
 
 typedef struct { int wp; uint32_t canon; int slot; } join_t;
@@ -434,12 +561,14 @@ void MV_Tree(void)
     static int  live[MV_SLOTS], parent[MV_SLOTS];
     static join_t joins[MV_SLOTS];
     int nslots = 1, njoins = 0, tic, p, i, run = 1400;
-    int forks = 0, merges = 0, deaths = 0, peak = 1;
+    int forks = 0, merges = 0, deaths = 0, peak = 1, collapse_at = -1;
     FILE *fpos = NULL, *fev = NULL;
 
     if ((p = M_CheckParmWithArgs("-mvrun", 1)))
         run = atoi(myargv[p + 1]);
     mv_nomerge = M_CheckParm("-mvnomerge") > 0;
+    if ((p = M_CheckParmWithArgs("-mvcollapse", 1)))
+        collapse_at = atoi(myargv[p + 1]);
     if ((p = M_CheckParmWithArgs("-mvout", 1)))
     {
         char path[512];
@@ -573,6 +702,9 @@ void MV_Tree(void)
                 }
             }
         }
+
+        if (tic == collapse_at)
+            mv_collapse(nslots, live, tic, fev);
 
         {
             int now = 0;

@@ -8,7 +8,9 @@ Output:
   walls: [x1, y1, x2, y2, ...]  one-sided lines;  doors: same, two-sided lines
   monsters: [x, y, ...] where the map places monsters
   timelines: one per slot, in lane order (each child placed right after its parent):
-     id, parent, born (tic), endTic, end ("end" | "merge" | "death"), into (merge target)
+     id, parent, born (tic), endTic, end ("end" | "merge" | "death" | "collapse"), into
+  collapse: null, or {tic, into, kills: [x, y, ...] monsters the collapse killed,
+            had: [x, y, ...] monsters already dead in the survivor}
      track: [x0, y0, x1, y1, ...] one point per tic from `born`
      marks: [[tic, kills, health], ...] whenever kills or health change
 """
@@ -58,8 +60,17 @@ def main():
             prev[s] = kh
         last = max(last, t)
     parent, end = {0: -1}, {}
+    collapse = None
     for e in csv.DictReader(open(run + ".events.csv")):
         t, kind, s, o = int(e["tic"]), e["event"], int(e["slot"]), int(e["other"])
+        if kind in ("collapse_kill", "collapse_had"):  # other = x, wp = y of a monster
+            collapse = collapse or dict(tic=t, into=s, kills=[], had=[])
+            collapse["kills" if kind == "collapse_kill" else "had"].extend([o, int(e["wp"])])
+            continue
+        if kind == "collapse":
+            collapse = collapse or dict(tic=t, into=o, kills=[], had=[])
+            end[s] = (t, kind, o)
+            continue
         if kind == "fork":
             born[o] = t + 1         # a child's first logged tic is the one after the fork
             parent[o] = s
@@ -85,7 +96,7 @@ def main():
         out.append(dict(id=s, parent=parent[s], born=born[s], endTic=t1,
                         end=kind, into=o, track=track[s], marks=marks[s]))
     json.dump(dict(name=name, tics=last + 1, bounds=bounds, walls=walls, doors=doors,
-                   monsters=monsters,
+                   monsters=monsters, collapse=collapse,
                    timelines=out), sys.stdout, separators=(",", ":"))
 
 

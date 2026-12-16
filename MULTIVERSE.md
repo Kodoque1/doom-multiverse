@@ -108,6 +108,31 @@ Bugs the audit caught on the way, now fixed:
   first, and by then Doom's teleport freeze had expired, so it walked back toward
   the alcove it came from, into a wall. Teleports are now checked before combat.
 
+## Collapse (measured)
+
+`-mvcollapse TIC`: at that tic every universe collapses into the best one, the
+one with the most kills.
+
+The process that loaded the level and forked the first timeline is the common
+ancestor of all of them, and has not moved since. Its own object list names every
+monster of the level, at the address that monster has in every universe. It reads
+each universe's copy in place with `process_vm_readv`, the primitive whitequark's
+[unfork](https://github.com/whitequark/unfork) is built on. It does not need
+unfork's whole trick (mapping a foreign address space copy-on-write through
+`userfaultfd`): a collapse only needs a few dozen objects at known addresses.
+
+Every monster that is dead in some universe and alive in the survivor dies in
+the survivor, by Doom's own rules (`P_DamageMobj`, credited to the marine), where
+it stands. The other universes end.
+
+On `galton_danger`, collapsing at tic 480: 17 universes into one, 96 memory
+reads. The survivor had killed 4 of the 6 monsters, the union of all universes
+is 6, and the collapse kills the other 2. The run is deterministic, and
+byte-identical to the run without collapse up to the collapse tic.
+
+Unlike a merge, a collapse is a deliberate rewrite of history. It is logged as
+its own event, and the merge audit does not cover it.
+
 ## Viewer
 
 `viewer/index.html` replays recorded runs. The left panel is the automap, with one dot per living timeline. The right panel is the timeline graph, with forks, merges, and amber once a timeline has fought. The two are linked: point at a lane or a dot to light up the same timeline in both. `tools/export_run.py MAP.wad RUN NAME > viewer/runs/NAME.json` exports a run. Serve the folder (`python3 -m http.server`) rather than opening the file directly, since the page fetches its runs.

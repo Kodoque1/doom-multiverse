@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Doom multiverse</title>
-<meta name="claude:search" content="A replay viewer for a Doom multiverse experiment: one game of Doom forks into many timelines, some of which merge back into one when their worlds become identical. The left panel is a top-down automap with a dot for every living timeline; the right panel is the timeline graph, with forks, merges and fights. Play, pause, scrub and switch between three recorded runs; it resembles a branching git history drawn beside a Doom automap.">
+<meta name="claude:search" content="A replay viewer for a Doom multiverse experiment: one game of Doom forks into many timelines, some of which merge back into one when their worlds become identical, and in one run all of them collapse into a single world. The left panel is a top-down automap with a dot for every living timeline; the right panel is the timeline graph, with forks, merges and fights. Play, pause, scrub and switch between four recorded runs; it resembles a branching git history drawn beside a Doom automap.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oxanium:wght@500;700&family=Inter:wght@400;500&display=swap">
 <style>
-:root{color-scheme:dark;--bg:#0b0b0d;--panel:#000;--ink:#ece9e4;--mute:#9a958d;--line:#26262a;--wall:#e03a2f;--door:#7d6f36;--tl:#f2f2f2;--fought:#f5b23a;--merge:#3ccf6e;--dead:#ff5a4f}
+:root{color-scheme:dark;--collapse:#8fb8ff;--bg:#0b0b0d;--panel:#000;--ink:#ece9e4;--mute:#9a958d;--line:#26262a;--wall:#e03a2f;--door:#7d6f36;--tl:#f2f2f2;--fought:#f5b23a;--merge:#3ccf6e;--dead:#ff5a4f}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
 main{max-width:1240px;margin:0 auto;padding:20px 16px 48px}
@@ -35,6 +35,7 @@ header p{margin:0;color:var(--mute);max-width:70ch}
   <button data-run="diamond" aria-pressed="false">Diamond</button>
   <button data-run="galton" aria-pressed="true">Galton board</button>
   <button data-run="galton_danger" aria-pressed="false">With monsters</button>
+  <button data-run="galton_collapse" aria-pressed="false">Collapse</button>
 </div>
 
 <style>
@@ -46,9 +47,9 @@ header p{margin:0;color:var(--mute);max-width:70ch}
 </style>
 <section class="stage">
   <figure><canvas id="map" tabindex="0" aria-label="Automap: one dot per living timeline"></canvas>
-    <figcaption>The level from above: red triangles are monsters. One dot per living timeline, amber once it has fought.</figcaption></figure>
+    <figcaption>The level from above: red triangles are monsters, crosses the dead after a collapse. One dot per living timeline, amber once it has fought.</figcaption></figure>
   <figure><canvas id="tree" tabindex="0" aria-label="Timeline graph, game time going up"></canvas>
-    <figcaption>Every timeline, game time going up. Forks split a line, green joins are merges.</figcaption></figure>
+    <figcaption>Every timeline, game time going up. Forks split a line, green joins are exact merges, blue is the collapse.</figcaption></figure>
 </section>
 
 <style>
@@ -60,7 +61,7 @@ header p{margin:0;color:var(--mute);max-width:70ch}
 .fig{border-top:1px solid var(--line);padding-top:8px}
 .fig b{display:block;font-size:34px;line-height:1.1}
 .fig span{color:var(--mute);font-size:14px}
-.fig.m b{color:var(--merge)}.fig.f b{color:var(--fought)}
+.fig.m b{color:var(--merge)}.fig.c b{color:var(--collapse)}.fig.f b{color:var(--fought)}
 </style>
 <div class="ctl">
   <button id="play" aria-label="Play">Play</button>
@@ -78,6 +79,7 @@ header p{margin:0;color:var(--mute);max-width:70ch}
   <div class="fig m"><b id="nMerges">0</b><span>merges so far</span></div>
   <div class="fig f"><b id="nFought">0</b><span>alive and have fought</span></div>
   <div class="fig"><b id="nWithout">32</b><span>alive at the end without merging</span></div>
+  <div class="fig c" id="figC" hidden><b id="nCollapse">0</b><span>monsters killed by the collapse</span></div>
 </div>
 
 <style>
@@ -109,9 +111,10 @@ header p{margin:0;color:var(--mute);max-width:70ch}
 const RUNS = {
   diamond: {name: "Diamond", note: "Three corridors from one room rejoin through a single teleporter pad. The bot forks into all three. Left and right land on the pad at the same tic in identical worlds and merge. The middle corridor holds an armor bonus, so its world differs and it stays apart."},
   galton: {name: "Galton board", note: "Six layers of rooms. Each room's left exit teleports to one room of the next layer and its right exit to the neighbouring room. Every history that reaches a room has turned left and right the same number of times, so all of them land there at the same tic, as the same world, and merge. 32 paths, 6 worlds."},
+  galton_collapse: {name: "Collapse", title: "17 worlds collapse into one", note: "The run with monsters again, until tic 480. Then every universe collapses into the one that killed most. The process that loaded the level and forked the first timeline is the common ancestor of all of them, so every monster sits at the same address in every universe. It reads each universe's copy in place, with process_vm_readv, the primitive behind whitequark's unfork. Any monster dead somewhere dies in the survivor, by Doom's own rules, where it stands. The survivor had killed 4 of the 6 monsters, the collapse adds the other 2, and one world is left. Unlike a merge, this is a deliberate rewrite of history."},
   galton_danger: {name: "With monsters", note: "The same board, but three rooms hold two zombiemen each. A timeline that fought carries the corpses, the spent bullets and the damage for ever, so it never merges with one that did not fight: history now matters, and 32 paths end as 17 worlds."}
 };
-const C = {wall:"#e03a2f", door:"#7d6f36", tl:"#f2f2f2", fought:"#f5b23a", merge:"#3ccf6e", dead:"#ff5a4f", grid:"#1b1b1f"};
+const C = {collapse:"#8fb8ff", wall:"#e03a2f", door:"#7d6f36", tl:"#f2f2f2", fought:"#f5b23a", merge:"#3ccf6e", dead:"#ff5a4f", grid:"#1b1b1f"};
 const $ = id => document.getElementById(id);
 const map = $("map"), tree = $("tree"), scrub = $("scrub");
 const cache = {};
@@ -137,7 +140,7 @@ async function load(name) {
   run = cache[name];
   document.querySelectorAll("[data-run]").forEach(b => b.setAttribute("aria-pressed", b.dataset.run === name));
   const ends = run.timelines.filter(L => L.end === "end").length;
-  $("title").textContent = run.withoutMerging + " possible histories, " + ends + (ends === 1 ? " world" : " worlds");
+  $("title").textContent = RUNS[name].title || (run.withoutMerging + " possible histories, " + ends + (ends === 1 ? " world" : " worlds"));
   $("runName").textContent = RUNS[name].name;
   $("runNote").textContent = RUNS[name].note;
   $("nWithout").textContent = run.withoutMerging;
@@ -180,7 +183,18 @@ function drawMap() {
   lines(run.walls, C.wall, 1.4);
   // monsters where the map places them, as the automap's cheat view draws them
   g.fillStyle = C.wall;
+  const gone = new Set();     // after the collapse: every monster dead in the one world left
+  if (run.collapse && t >= run.collapse.tic) {
+    const K = run.collapse;
+    for (const a of [K.kills, K.had]) for (let i = 0; i < a.length; i += 2) gone.add(a[i] + "," + a[i + 1]);
+    for (let i = 0; i < K.had.length; i += 2) {
+      const [x, y] = P(K.had[i], K.had[i + 1]);
+      g.strokeStyle = C.fought; g.lineWidth = 1.6;
+      g.beginPath(); g.moveTo(x - 5, y - 5); g.lineTo(x + 5, y + 5); g.moveTo(x + 5, y - 5); g.lineTo(x - 5, y + 5); g.stroke();
+    }
+  }
   for (let i = 0; i < run.monsters.length; i += 2) {
+    if (gone.has(run.monsters[i] + "," + run.monsters[i + 1])) continue;
     const [x, y] = P(run.monsters[i], run.monsters[i + 1]);
     g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x - 4.5, y + 3.5); g.lineTo(x + 4.5, y + 3.5); g.fill();
   }
@@ -207,6 +221,24 @@ function drawMap() {
     if (L.end === "merge" && t >= L.endTic && t < L.endTic + 24) ring(g, P(...pos(L, L.endTic)), 4 + (t - L.endTic) * 0.9, C.merge, 1 - (t - L.endTic) / 24);
     if (L.parent >= 0 && t >= L.born && t < L.born + 18) ring(g, P(...pos(L, L.born)), 3 + (t - L.born) * 0.7, C.tl, 1 - (t - L.born) / 18);
     if (L.end === "death" && t >= L.endTic) ring(g, P(...pos(L, L.endTic)), 5, C.dead, 1);
+  }
+  const K = run.collapse;
+  if (K && t >= K.tic) {
+    // the collapse: every other universe's marine pulled to the survivor, the
+    // monsters it inherits falling where they stand
+    const a = 1 - (t - K.tic) / 40, sv = P(...pos(run.byId[K.into], K.tic));
+    if (a > 0) for (const L of run.timelines) if (L.end === "collapse") {
+      const p = P(...pos(L, K.tic));
+      g.globalAlpha = a; g.strokeStyle = C.collapse; g.lineWidth = 1.2;
+      g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(sv[0], sv[1]); g.stroke();
+    }
+    g.globalAlpha = 1;
+    for (let i = 0; i < K.kills.length; i += 2) {
+      const [x, y] = P(K.kills[i], K.kills[i + 1]);
+      if (t < K.tic + 30) ring(g, [x, y], 5 + (t - K.tic) * 0.8, C.collapse, 1 - (t - K.tic) / 30);
+      g.strokeStyle = C.collapse; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(x - 6, y - 6); g.lineTo(x + 6, y + 6); g.moveTo(x + 6, y - 6); g.lineTo(x - 6, y + 6); g.stroke();
+    }
   }
   for (const L of run.timelines) {
     if (!alive(L, t)) continue;
@@ -253,6 +285,11 @@ function drawTree() {
         g.strokeStyle = C.merge; seg(x, Y(L.endTic), X(I.lane), Y(L.endTic) - 7);
         g.fillStyle = C.merge; g.beginPath(); g.arc(X(I.lane), Y(L.endTic) - 7, pass ? 3.6 : 2.6, 0, 7); g.fill();
       }
+      if (L.end === "collapse" && (!pass || t >= L.endTic)) {
+        const I = run.byId[L.into];
+        g.strokeStyle = C.collapse; seg(x, Y(L.endTic), X(I.lane), Y(L.endTic) - 18);
+        g.fillStyle = C.collapse; g.beginPath(); g.arc(X(I.lane), Y(L.endTic) - 18, pass ? 5 : 3.5, 0, 7); g.fill();
+      }
       if (L.end === "death" && (!pass || t >= L.endTic)) { g.globalAlpha = pass ? 1 : 0.3; ring(g, [x, Y(L.endTic)], 4, C.dead, pass ? 1 : 0.3); }
     }
   }
@@ -273,6 +310,9 @@ function figures() {
   $("nForks").textContent = forkTics.size;
   $("nMerges").textContent = m;
   $("nFought").textContent = fo;
+  const K = run.collapse;
+  $("figC").hidden = !K;
+  if (K) $("nCollapse").textContent = t >= K.tic ? K.kills.length / 2 : 0;
   $("clock").textContent = "tic " + Math.round(t) + " · " + (t / 35).toFixed(1) + " s";
   scrub.value = Math.round(t);
 }
