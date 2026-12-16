@@ -11,6 +11,7 @@ Waypoint lines:  id x y kind next...
     kind  -  plain waypoint, one next
           D  decision: several nexts, the timeline forks into one per option
           J  join: timelines that arrive in equivalent worlds merge here
+          T  teleport: walk into it; the bot moves on once it has been teleported
           E  end: the bot stays and fights
 
 Nodes, blockmap and reject come from zdbsp.
@@ -71,7 +72,57 @@ def diamond():
     return rooms, things, wp, triggers, tags
 
 
-MAPS = {"diamond": diamond}
+def galton(layers=6, danger=()):
+    """A Galton board of rooms. Room (k, i) - layer k, i in 0..k - has two exits:
+    a left alcove teleporting to (k+1, i) and a right one to (k+1, i+1). Every
+    history that reaches a room has made the same number of left and right hops,
+    so all of them land on its pad at the same tic; if nothing else happened on
+    the way, their worlds are identical and they merge.
+
+    `danger` lists rooms (k, i) that hold two zombiemen: a lineage that fought
+    there carries it for ever and never merges with one that did not."""
+    S, R = 640, 160                     # room spacing, room half-size
+    rooms, things, triggers, tags, wp = [], [], [], {}, []
+    idx = {}
+    for k in range(layers):
+        for i in range(k + 1):
+            idx[(k, i)] = len(idx)
+
+    def name(k, i, part=""):
+        return "r%d_%d%s" % (k, i, part)
+
+    base = lambda k, i: 10 * idx[(k, i)]          # waypoint ids: 10 per room
+    for (k, i), n in idx.items():
+        cx, cy = int((i - k / 2) * S), k * S
+        rooms.append((name(k, i), cx - R, cy - R, cx + R, cy + R))
+        tags[name(k, i)] = n + 1
+        things.append((cx, cy - 96, 90, 14, 7))     # this room's pad
+        if (k, i) in danger:
+            things.append((cx - 96, cy + 120, 270, 3004, 7))
+            things.append((cx + 96, cy + 120, 270, 3004, 7))
+        b = base(k, i)
+        last = k == layers - 1
+        wp.append((b + 0, cx, cy - 96, "J", [b + 1]))
+        if last:
+            wp.append((b + 1, cx, cy + 32, "E", []))
+            continue
+        wp.append((b + 1, cx, cy + 32, "D", [b + 2, b + 4]))
+        for side, sx, child, w in (("L", -1, (k + 1, i), b + 2), ("R", 1, (k + 1, i + 1), b + 4)):
+            ax = cx + sx * 112
+            rooms.append((name(k, i, side + "a"), ax - 32, cy + R, ax + 32, cy + R + 96))
+            rooms.append((name(k, i, side + "b"), ax - 32, cy + R + 96, ax + 32, cy + R + 160))
+            triggers.append((name(k, i, side + "a"), name(k, i, side + "b"), 97, idx[child] + 1))
+            wp.append((w, ax, cy + R + 40, "-", [w + 1]))
+            wp.append((w + 1, ax, cy + R + 140, "T", [base(*child)]))
+    things.insert(0, (0, -96, 90, 1, 7))           # player 1 on the first pad
+    return rooms, things, wp, triggers, tags
+
+
+def galton_danger():
+    return galton(6, danger={(2, 0), (3, 2), (4, 3)})
+
+
+MAPS = {"diamond": diamond, "galton": galton, "galton_danger": galton_danger}
 
 
 def build(rooms, things, triggers=(), tags=None):

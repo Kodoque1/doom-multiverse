@@ -52,13 +52,13 @@
 
 // ================================================================ the bot
 
-#define WP_MAX   128
+#define WP_MAX   2048
 #define WP_NEXT  8
 
 typedef struct
 {
     int  x, y;
-    char kind;                  // '-', 'D' decision, 'J' join, 'E' end
+    char kind;                  // '-', 'D' decision, 'J' join, 'T' teleport, 'E' end
     int  n;
     int  next[WP_NEXT];
 } wp_t;
@@ -161,6 +161,16 @@ static int bot_think(ticcmd_t *cmd)
     if (players[0].health <= 0)
         return EV_DEAD;
 
+    // A teleport waypoint lies past a teleporter line: the bot walks at it and
+    // never gets there. Being teleported is the arrival. Checked before the fight
+    // below - a bot that lands among monsters shoots first, and by then Doom's
+    // 18-tic teleport freeze has run out - so "far from the alcove" counts too.
+    if (wp[bot_wp].kind == 'T'
+        && (mo->reactiontime > 0
+            || P_AproxDistance(wp[bot_wp].x * FRACUNIT - mo->x,
+                               wp[bot_wp].y * FRACUNIT - mo->y) > 512 * FRACUNIT))
+        bot_wp = wp[bot_wp].next[0];
+
     t = bot_target(mo);
     if (t)
     {
@@ -176,6 +186,7 @@ static int bot_think(ticcmd_t *cmd)
     {
         wp_t *w = &wp[bot_wp];
         fixed_t tx = w->x * FRACUNIT, ty = w->y * FRACUNIT;
+
 
         if (P_AproxDistance(tx - mo->x, ty - mo->y) < 40 * FRACUNIT)
         {
@@ -211,8 +222,9 @@ static void bot_take(int option)
 
 // ================================================================ canonical state
 //
-// What makes two worlds "the same" for a merge: EVERYTHING except the clock.
-// The bot's state, the player, every mobj exactly (position, momentum, angle,
+// What makes two worlds "the same" for a merge: everything, the clock included -
+// a merge means identical worlds at the same instant, so it cannot hide a time
+// shift that some later event depends on. The bot's state, the player, every mobj exactly (position, momentum, angle,
 // state and its remaining tics, health, flags, target), the random-number
 // position, every floor and ceiling. Not decorations (below). Two timelines equal on this have the same
 // future tic for tic, so merging them loses nothing - and -mvnomerge exists to
@@ -222,7 +234,8 @@ static void bot_take(int option)
 // and measured: the merged timeline's real future drifted up to 578 units from
 // the survivor's and killed at different tics. Same outcome, different history.
 // The map now rejoins corridors through a teleporter instead, which delivers the
-// marine to one exact spot, and the equivalence is exact.)
+// marine to one exact spot, and the equivalence is exact. The clock was added
+// afterwards, which only rules out merges across different tics.)
 
 extern int prndindex;
 
@@ -239,6 +252,24 @@ static uint32_t cn_fnv(uint32_t h, const void *p, size_t n)
 
 #define CH(v) (h = cn_fnv(h, &(v), sizeof(v)))
 
+// A pointer, hashed as WHICH object it points to (its rank in the thinker list),
+// not where: addresses are shared by every fork of one run, but not between runs,
+// and the audit compares runs.
+static mobj_t *cn_objs[4096];
+static int     cn_nobjs;
+
+static int cn_id(const mobj_t *m)
+{
+    int i;
+
+    if (!m)
+        return -1;
+    for (i = 0; i < cn_nobjs; i++)
+        if (cn_objs[i] == m)
+            return i;
+    return -2;          // points at something no longer in the list
+}
+
 static uint32_t mv_canon(void)
 {
     uint32_t h = 2166136261U;
@@ -246,7 +277,12 @@ static uint32_t mv_canon(void)
     thinker_t *th;
     int i;
 
-    CH(bot_wp); CH(bot_waiting); CH(prndindex);
+    cn_nobjs = 0;
+    for (th = thinkercap.next; th != &thinkercap && cn_nobjs < 4096; th = th->next)
+        if (th->function.acp1 == (actionf_p1) P_MobjThinker)
+            cn_objs[cn_nobjs++] = (mobj_t *) th;
+
+    CH(leveltime); CH(bot_wp); CH(bot_waiting); CH(prndindex);
     CH(p->health); CH(p->armorpoints); CH(p->armortype); CH(p->readyweapon);
     CH(p->pendingweapon); CH(p->weaponowned); CH(p->ammo); CH(p->maxammo);
     CH(p->cards); CH(p->powers); CH(p->killcount); CH(p->itemcount);
@@ -276,12 +312,20 @@ static uint32_t mv_canon(void)
         CH(m->type); CH(m->x); CH(m->y); CH(m->z); CH(m->momx); CH(m->momy); CH(m->momz);
         CH(m->angle); CH(m->health); CH(m->flags); CH(m->tics); CH(st);
         CH(m->movedir); CH(m->movecount); CH(m->reactiontime); CH(m->threshold);
-        CH(m->target); CH(m->tracer); CH(m->floorz); CH(m->ceilingz);
+        {
+            int tg = cn_id(m->target), tr = cn_id(m->tracer);
+            CH(tg); CH(tr);
+        }
+        CH(m->floorz); CH(m->ceilingz);
     }
     for (i = 0; i < numsectors; i++)
     {
         CH(sectors[i].floorheight); CH(sectors[i].ceilingheight);
-        CH(sectors[i].lightlevel); CH(sectors[i].soundtarget);
+        CH(sectors[i].lightlevel);
+        {
+            int st = cn_id(sectors[i].soundtarget);
+            CH(st);
+        }
     }
     return h;
 }
@@ -446,7 +490,9 @@ void MV_Tree(void)
         while (n--)
             sem_wait(&S->done);
 
-        for (s = 0; s < nslots; s++)
+        // Only the timelines that took this tic: one born below in a fork has not
+        // written its first record yet, and reading it would race its process.
+        for (s = 0, n = nslots; s < n; s++)
         {
             mv_slot_t *sl = &S->s[s];
 

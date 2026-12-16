@@ -72,6 +72,42 @@ python3 tools/plot_tree.py maps/diamond.wad run tree.png
 
 Needs `zdbsp` for the map's nodes.
 
+## Status: the Galton board (measured)
+
+`tools/mkmap.py galton`: six layers of rooms. Room (k, i) has a left alcove that
+teleports to (k+1, i) and a right one to (k+1, i+1), so the bot forks at every
+room. Every history that reaches a room has made the same number of left and
+right hops. So all of them land on that room's pad at the same tic, and if nothing
+else happened on the way, they are the same world and merge.
+
+| Map | Forks | Merges | Timelines at the end | Without merging |
+|---|---|---|---|---|
+| `galton` (empty rooms) | 15 | 10 | 6 (one per final room) | 32 |
+| `galton_danger` (3 rooms with 2 zombiemen each) | 21 | 5 | 17 | 32 |
+
+In the danger lattice, history matters. A lineage that fought in a danger room
+carries the corpses, the spent ammo and the damage for ever, and never merges
+with one that did not fight.
+
+Equivalence now includes the clock, so a merge always means identical worlds
+at the same instant.
+
+**Audit, on all three maps** (`tools/audit_merges.py`): the same run with and
+without merging, compared at every tic. The set of distinct worlds is the same
+in both on every tic: merging removes copies of a world, never a world. Two runs
+of the same map give byte-identical logs, state hashes included.
+
+Bugs the audit caught on the way, now fixed:
+
+- **Pointers in the state hash.** Every fork of one run shares the same
+  addresses, but separate runs don't (randomised layout). A monster's target is
+  now hashed as which object it is, not where it is.
+- **A logging race.** A timeline born in a fork was logged in the tic of its
+  birth, before it had written anything.
+- **A bot that landed among monsters never noticed its teleport.** It fought
+  first, and by then Doom's teleport freeze had expired, so it walked back toward
+  the alcove it came from, into a wall. Teleports are now checked before combat.
+
 ## Build and run
 
 ```sh
@@ -98,5 +134,6 @@ Doom 2 IWAD works.
 - `src/doom/mv_tree.c`: the bot, the exact equivalence, the lockstep fork/merge runner
 - `tools/mkmap.py`: rooms, things and the bot's route into a vanilla map
 - `tools/plot_trails.py`, `tools/plot_tree.py`: draw a run
+- `tools/audit_merges.py`: checks a run with merges against the same run without
 
 The rest is upstream Chocolate Doom, see `README.md`.

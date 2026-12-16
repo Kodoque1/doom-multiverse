@@ -45,7 +45,14 @@ def main():
     for (x1, y1), (x2, y2), back in map_lines(wad):
         am.plot([x1, x2], [y1, y2], color=WALL, lw=0.8 if back == -1 else 0.3)
     for s, pts in pos.items():
-        am.plot([p[1] for p in pts], [p[2] for p in pts], color=INK, lw=1.0, alpha=0.7)
+        # a teleport is a jump, not a path: break the trail there
+        seg = [pts[0]]
+        for a, b in zip(pts, pts[1:]):
+            if abs(b[1] - a[1]) + abs(b[2] - a[2]) > 200:
+                am.plot([p[1] for p in seg], [p[2] for p in seg], color=INK, lw=1.0, alpha=0.7)
+                seg = []
+            seg.append(b)
+        am.plot([p[1] for p in seg], [p[2] for p in seg], color=INK, lw=1.0, alpha=0.7)
     am.set_aspect("equal")
     am.axis("off")
 
@@ -75,8 +82,8 @@ def main():
         elif kind == "death":
             at.plot(x, t1, "o", color=DEAD, ms=5)
     at.set_xlim(-0.6, len(lane) - 0.4)
-    at.set_xticks(range(len(lane)))
-    at.set_xticklabels(["timeline %d" % s for s in sorted(start)], fontsize=8)
+    at.set_xticks([])
+    at.set_xlabel("timelines")
     at.set_ylabel("game tic")
     for side in ("top", "right"):
         at.spines[side].set_visible(False)
