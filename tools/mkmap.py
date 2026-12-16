@@ -207,6 +207,8 @@ def lumps_for(verts, lines, sides, sectors, things):
 
 
 def write_wad(path, entries):
+    if os.path.dirname(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
     data, dirs, off = b"", [], 12
     for name, blob in entries:
         dirs.append((off, len(blob), name))
