@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Doom multiverse</title>
-<meta name="claude:search" content="A replay viewer for a Doom multiverse experiment: one game of Doom forks into many timelines, some of which merge back into one when their worlds become identical, and in one run all of them collapse into a single world. The left panel is a top-down automap with a dot for every living timeline; the right panel is the timeline graph, with forks, merges and fights. Play, pause, scrub and switch between four recorded runs; it resembles a branching git history drawn beside a Doom automap.">
+<meta name="claude:search" content="A replay viewer for a Doom multiverse experiment: one game of Doom forks into many timelines, some of which merge back into one when their worlds become identical, and in one run all of them collapse into a single world. The left panel is a top-down automap with a dot for every living timeline; the right panel is the timeline graph, with forks, merges and fights. Play, pause, scrub and switch between five recorded runs, one of them on a real Freedoom level; it resembles a branching git history drawn beside a Doom automap.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oxanium:wght@500;700&family=Inter:wght@400;500&display=swap">
 <style>
@@ -36,6 +36,7 @@ header p{margin:0;color:var(--mute);max-width:70ch}
   <button data-run="galton" aria-pressed="true">Galton board</button>
   <button data-run="galton_danger" aria-pressed="false">With monsters</button>
   <button data-run="galton_collapse" aria-pressed="false">Collapse</button>
+  <button data-run="fd2map01" aria-pressed="false">Freedoom MAP01</button>
 </div>
 
 <style>
@@ -101,7 +102,7 @@ header p{margin:0;color:var(--mute);max-width:70ch}
   <div>
     <h2>How it is made</h2>
     <p>Chocolate Doom, run headless. A coordinator steps every timeline one tic at a time, so a run is reproducible to the byte. A fork is the real fork(2) system call, and the timeline's whole process is copied. The bot is written in C inside the engine and reads its route from the map.</p>
-    <p><a href="https://github.com/Kodoque1/doom-multiverse">Source on GitHub</a>. Maps are generated test levels; Freedoom 2 supplies the textures.</p>
+    <p><a href="https://github.com/Kodoque1/doom-multiverse">Source on GitHub</a>. Four runs use generated test levels; the last is Freedoom 2's MAP01, unmodified apart from rebuilt nodes.</p>
   </div>
 </section>
 
@@ -111,6 +112,7 @@ header p{margin:0;color:var(--mute);max-width:70ch}
 const RUNS = {
   diamond: {name: "Diamond", note: "Three corridors from one room rejoin through a single teleporter pad. The bot forks into all three. Left and right land on the pad at the same tic in identical worlds and merge. The middle corridor holds an armor bonus, so its world differs and it stays apart."},
   galton: {name: "Galton board", note: "Six layers of rooms. Each room's left exit teleports to one room of the next layer and its right exit to the neighbouring room. Every history that reaches a room has turned left and right the same number of times, so all of them land there at the same tic, as the same world, and merge. 32 paths, 6 worlds."},
+  fd2map01: {name: "Freedoom MAP01", title: "32 timelines explore a real level, then become one", note: "A real level, Freedoom 2's first map, with no hand-made route: the bot finds its way through convex cells cut from the level's own geometry, opens doors, and heads for the nearest room it has not seen. When two rooms are about as near but lie in different directions, it hesitates, looking one way then the other, and the universe forks. Each copy remembers which way it went and leaves the other room to its other self. After 32 timelines the budget is full and later doubts are settled alone. By tic 2400 every timeline has seen all it can reach without lifts, switches and teleporters, and all 32 collapse into one. The automap shows only the rooms a timeline has seen, as Doom's does. Point at one to see its map; the survivor's map is shown by default, and at the collapse it inherits its siblings' memories: rooms it never walked through light up blue."},
   galton_collapse: {name: "Collapse", title: "17 worlds collapse into one", note: "The run with monsters again, until tic 480. Then every universe collapses into the one that killed most. The process that loaded the level and forked the first timeline is the common ancestor of all of them, so every monster sits at the same address in every universe. It reads each universe's copy in place, with process_vm_readv, the primitive behind whitequark's unfork. Any monster dead somewhere dies in the survivor, by Doom's own rules, where it stands. The survivor had killed 4 of the 6 monsters, the collapse adds the other 2, and one world is left. Unlike a merge, this is a deliberate rewrite of history."},
   galton_danger: {name: "With monsters", note: "The same board, but three rooms hold two zombiemen each. A timeline that fought carries the corpses, the spent bullets and the damage for ever, so it never merges with one that did not fight: history now matters, and 32 paths end as 17 worlds."}
 };
@@ -130,6 +132,17 @@ function prep(d) {
   });
   d.byId = {};
   d.timelines.forEach(L => d.byId[L.id] = L);
+  if (d.wsec) {
+    // when each timeline first knew each room; and when anyone did
+    d.first = new Map();
+    d.timelines.forEach(L => {
+      L.knows = new Map();
+      for (let i = 0; i < L.know.length; i += 2) {
+        L.knows.set(L.know[i], L.know[i + 1]);
+        if (!(d.first.get(L.know[i]) <= L.know[i + 1])) d.first.set(L.know[i], L.know[i + 1]);
+      }
+    });
+  }
   return d;
 }
 async function load(name) {
@@ -179,8 +192,26 @@ function drawMap() {
     for (let i = 0; i < arr.length; i += 4) { const a = P(arr[i], arr[i + 1]), b = P(arr[i + 2], arr[i + 3]); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); }
     g.stroke();
   };
-  lines(run.doors, C.door, 1);
-  lines(run.walls, C.wall, 1.4);
+  const sel = pinned >= 0 ? pinned : hover;
+  if (run.wsec) {
+    // Doom's automap draws only what has been seen: whose map is shown is the
+    // timeline you point at, else the survivor of a collapse, else everyone's
+    const F = sel >= 0 ? run.timelines[sel] : run.collapse ? run.byId[run.collapse.into] : null;
+    const known = sec => { const k = F ? F.knows.get(sec) : run.first.get(sec); return k !== undefined && k <= t ? k : -1; };
+    const K = run.collapse, fresh = k => K && F && F.id === K.into && k === K.tic && t < K.tic + 70;
+    const seg = (arr, i, col, lw) => { const a = P(arr[i], arr[i + 1]), b = P(arr[i + 2], arr[i + 3]); g.strokeStyle = col; g.lineWidth = lw; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); };
+    for (let i = 0, j = 0; i < run.doors.length; i += 4, j += 2) {
+      const k = Math.max(known(run.dsec[j]), known(run.dsec[j + 1]));
+      seg(run.doors, i, k < 0 ? "#1e1c14" : fresh(k) ? C.collapse : C.door, 1);
+    }
+    for (let i = 0, j = 0; i < run.walls.length; i += 4, j++) {
+      const k = known(run.wsec[j]);
+      seg(run.walls, i, k < 0 ? "#2c1110" : fresh(k) ? C.collapse : C.wall, k < 0 ? 1 : 1.4);
+    }
+  } else {
+    lines(run.doors, C.door, 1);
+    lines(run.walls, C.wall, 1.4);
+  }
   // monsters where the map places them, as the automap's cheat view draws them
   g.fillStyle = C.wall;
   const gone = new Set();     // after the collapse: every monster dead in the one world left
@@ -198,7 +229,6 @@ function drawMap() {
     const [x, y] = P(run.monsters[i], run.monsters[i + 1]);
     g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x - 4.5, y + 3.5); g.lineTo(x + 4.5, y + 3.5); g.fill();
   }
-  const sel = pinned >= 0 ? pinned : hover;
   g.lineCap = "round";
   for (const L of run.timelines) {
     if (!alive(L, t)) continue;

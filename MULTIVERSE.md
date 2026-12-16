@@ -133,6 +133,41 @@ byte-identical to the run without collapse up to the collapse tic.
 Unlike a merge, a collapse is a deliberate rewrite of history. It is logged as
 its own event, and the merge audit does not cover it.
 
+## A real level: Freedoom 2 MAP01 (measured)
+
+No hand-made route. `tools/navmesh.py IWAD MAP01 maps/fd2map01.wad` rebuilds the
+map's nodes with zdbsp in "GL nodes matching the normal nodes" mode. That cuts the
+level into 753 convex cells, numbered like the engine's subsectors, with exact
+adjacency (1,613 portals). It also marks the doors the bot can open itself. The
+map is otherwise unmodified.
+
+The bot (`src/doom/mv_nav.c`) decides passability at run time from the sectors'
+current floors and ceilings, with Doom's own limits (24-unit steps, 56 units of
+headroom). It finds routes with Dijkstra over the cells, opens doors, fights what
+it sees, and heads for the nearest room it has not seen.
+
+- **Doubt forks it.** When the two best rooms are about as near as each other but
+  lie in different directions, the bot hesitates for 24 tics (it looks one way,
+  then the other), and then the universe forks, one timeline per choice.
+- **It knows it diverged.** Each copy remembers which way it went and leaves the
+  other room to its other self. Its memory is part of its process, so `fork()`
+  copies the brain with the world. It is also part of the equivalence: two
+  timelines merge only if the bots remember the same things.
+- **Collapse merges brains.** The bot's memory is a static of the program, at the
+  same address in every timeline. The ancestor reads every sibling's memory and
+  the survivor inherits it: it remembers rooms it never walked through.
+
+Measured at skill 3, with at most 32 timelines (`-mvmax 32`) and a collapse at tic
+2400: 31 forks out of 61 doubts (once the budget is full, doubts are settled
+alone). 32 universes collapse into one with 589 memory reads, and the survivor
+inherits the memory of 9 rooms. Deterministic. The merge audit passes; no merge
+happens, as expected on a real level.
+
+Not yet handled: lifts, switches and teleporters, which guard about half the
+level. 123 of 211 sectors are reachable without them, and every timeline has seen
+them all by tic ~2500. So every timeline also killed the same 8 monsters, and the
+collapse inherits rooms but no kills.
+
 ## Viewer
 
 `viewer/index.html` replays recorded runs. The left panel is the automap, with one dot per living timeline. The right panel is the timeline graph, with forks, merges, and amber once a timeline has fought. The two are linked: point at a lane or a dot to light up the same timeline in both. `tools/export_run.py MAP.wad RUN NAME > viewer/runs/NAME.json` exports a run. Serve the folder (`python3 -m http.server`) rather than opening the file directly, since the page fetches its runs.
@@ -160,7 +195,9 @@ Doom 2 IWAD works.
 
 - `src/doom/mv.c`: the multiverse mode (trunk, fork, per-tic records, collapse readout)
 - `src/doom/d_main.c`: three lines that enter it after `G_InitNew`
-- `src/doom/mv_tree.c`: the bot, the exact equivalence, the lockstep fork/merge runner
+- `src/doom/mv_tree.c`: the waypoint bot, the exact equivalence, the lockstep fork/merge/collapse runner
+- `src/doom/mv_nav.c`: the real-map bot (navmesh, doors, doubt, memory)
+- `tools/navmesh.py`: an existing map's navmesh, from GL nodes
 - `tools/mkmap.py`: rooms, things and the bot's route into a vanilla map
 - `tools/plot_trails.py`, `tools/plot_tree.py`: draw a run
 - `tools/audit_merges.py`: checks a run with merges against the same run without

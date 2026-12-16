@@ -21,6 +21,7 @@
 //   - one whose marine dies ends there.
 //
 //   -mvmode tree   -mvrun TICS   -mvnomerge (log would-be merges, keep both running)
+//   -mvmax N   at most N live timelines (default 64): past it the bot decides alone
 //   -mvcollapse TIC   at that tic, collapse every universe into the best one (see below)
 //     -mvout PREFIX  (writes PREFIX.pos.csv and PREFIX.events.csv)
 //
@@ -51,6 +52,7 @@
 #include "z_zone.h"
 #include "i_system.h"
 #include "mv.h"
+#include "mv_nav.h"
 
 // ================================================================ the bot
 
@@ -68,13 +70,22 @@ typedef struct
 static wp_t wp[WP_MAX];
 static int  nwp;
 
-// the bot's whole state
+// the bot's whole state (the waypoint bot; the real-map bot keeps its own, mv_nav.c)
 static int  bot_wp;             // the waypoint it is heading for
 static int  bot_waiting;        // at a decision, waiting to be forked
+static int  nav_mode;           // the map carries MVNAV: use the real-map bot
+static int  bot_k;              // options at this tic's decision
 
 static void bot_load(void)
 {
-    int lump = W_CheckNumForName("MVBOTWP");
+    int lump;
+
+    if (Nav_Load())
+    {
+        nav_mode = 1;
+        return;
+    }
+    lump = W_CheckNumForName("MVBOTWP");
     char *text, *line, *save;
     int len;
 
@@ -150,7 +161,7 @@ static short bot_turn(mobj_t *mo, fixed_t x, fixed_t y, int *aligned_deg)
     return (short) turn;
 }
 
-enum { EV_NONE, EV_DECISION, EV_JOIN, EV_DEAD };
+enum { EV_NONE, EV_DECISION, EV_JOIN, EV_DEAD, EV_DOUBT };
 
 // One tic of the bot. Returns what happened at this tic's waypoint, if anything.
 static int bot_think(ticcmd_t *cmd)
@@ -162,6 +173,12 @@ static int bot_think(ticcmd_t *cmd)
     memset(cmd, 0, sizeof(*cmd));
     if (players[0].health <= 0)
         return EV_DEAD;
+
+    if (nav_mode)
+    {
+        static const int map_ev[] = {EV_NONE, EV_DECISION, EV_JOIN, EV_DEAD, EV_DOUBT};
+        return map_ev[Nav_Think(cmd, bot_target(mo), &bot_k)];
+    }
 
     // A teleport waypoint lies past a teleporter line: the bot walks at it and
     // never gets there. Being teleported is the arrival. Checked before the fight
@@ -213,10 +230,15 @@ static int bot_think(ticcmd_t *cmd)
     return EV_NONE;
 }
 
-static void bot_take(int option)
+static void bot_take(int option, int k)
 {
     wp_t *w = &wp[bot_wp];
 
+    if (nav_mode)
+    {
+        Nav_Take(option, k);
+        return;
+    }
     if (option < w->n)
         bot_wp = w->next[option];
     bot_waiting = 0;
@@ -284,7 +306,13 @@ static uint32_t mv_canon(void)
         if (th->function.acp1 == (actionf_p1) P_MobjThinker)
             cn_objs[cn_nobjs++] = (mobj_t *) th;
 
-    CH(leveltime); CH(bot_wp); CH(bot_waiting); CH(prndindex);
+    CH(leveltime); CH(prndindex);
+    if (nav_mode)
+        h = Nav_Hash(h);        // what the bot remembers is part of the world
+    else
+    {
+        CH(bot_wp); CH(bot_waiting);
+    }
     CH(p->health); CH(p->armorpoints); CH(p->armortype); CH(p->readyweapon);
     CH(p->pendingweapon); CH(p->weaponowned); CH(p->ammo); CH(p->maxammo);
     CH(p->cards); CH(p->powers); CH(p->killcount); CH(p->itemcount);
@@ -344,7 +372,7 @@ typedef struct
 {
     sem_t    go;
     int      cmd, fork_k, fork_base;       // coordinator -> timeline
-    int      event;                        // timeline -> coordinator
+    int      event, k;                     // timeline -> coordinator
     uint32_t canon;
     int      wp, x, y, health, kills;
     pid_t    pid;
@@ -360,6 +388,8 @@ typedef struct
     int       ncollapse, collapsed;
     uintptr_t collapse_addr[MV_COLLAPSE_MAX];
     int       collapse_x[MV_COLLAPSE_MAX], collapse_y[MV_COLLAPSE_MAX];
+    uint8_t   brain[NAV_MAXSEC];    // the rooms remembered by all the other selves
+    int       inherited;
 } mv_shared_t;
 
 static mv_shared_t *S;
@@ -373,7 +403,8 @@ static void tl_publish(int me, int event)
 
     s->event = event;
     s->pid = getpid();
-    s->wp = bot_wp;
+    s->wp = nav_mode ? (mo->subsector ? (int)(mo->subsector->sector - sectors) : -1) : bot_wp;
+    s->k = bot_k;
     s->x = mo->x >> FRACBITS;
     s->y = mo->y >> FRACBITS;
     s->health = players[0].health;
@@ -408,12 +439,12 @@ static void tl_loop(int me)
                     if (pid == 0)
                     {
                         me = s->fork_base + i - 1;
-                        bot_take(i);
+                        bot_take(i, s->fork_k);
                         tl_publish(me, EV_NONE);
                         goto next;
                     }
                 }
-                bot_take(0);
+                bot_take(0, s->fork_k);
                 tl_publish(me, EV_NONE);
                 sem_post(&S->done);
                 break;
@@ -442,6 +473,8 @@ static void tl_loop(int me)
                     S->collapsed++;
                     P_DamageMobj(m, NULL, players[0].mo, m->health);
                 }
+                // ...and their memories: every room any other self has been in
+                S->inherited = nav_mode ? Nav_Inherit(S->brain) : 0;
                 tl_publish(me, EV_NONE);
                 sem_post(&S->done);
                 break;
@@ -531,6 +564,21 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
             S->collapse_addr[S->ncollapse++] = (uintptr_t) m;
     }
 
+    // The brains too. The bot's memory is a static of this program, so it sits at
+    // the same address in every timeline, the ancestor included: read it there.
+    memset(S->brain, 0, sizeof(S->brain));
+    if (nav_mode)
+        for (s = 0; s < nslots; s++)
+            if (live[s] && s != best)
+            {
+                uint8_t v[NAV_MAXSEC];
+                int k;
+                if (mv_peek(S->s[s].pid, Nav_Visited(), v, sizeof(v)) == 0)
+                    for (k = 0; k < NAV_MAXSEC; k++)
+                        S->brain[k] |= v[k];
+                reads++;
+            }
+
     S->s[best].cmd = CMD_COLLAPSE;
     sem_post(&S->s[best].go);
     sem_wait(&S->done);
@@ -547,8 +595,9 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
     for (s = 0; s < S->collapsed; s++)
         if (fev) fprintf(fev, "%d,collapse_kill,%d,%d,%d\n", tic, best, S->collapse_x[s], S->collapse_y[s]);
     printf("collapse at tic %d: %d universes into timeline %d (%d memory reads). It had killed %d of "
-           "%d monsters; the union of all universes, %d; the collapse killed %d more.\n",
-           tic, n + 1, best, reads, best_dead, total, union_dead, S->collapsed);
+           "%d monsters; the union of all universes, %d; the collapse killed %d more. "
+           "It inherited the memory of %d rooms it had never been in.\n",
+           tic, n + 1, best, reads, best_dead, total, union_dead, S->collapsed, S->inherited);
     return best;
 }
 
@@ -561,12 +610,16 @@ void MV_Tree(void)
     static int  live[MV_SLOTS], parent[MV_SLOTS];
     static join_t joins[MV_SLOTS];
     int nslots = 1, njoins = 0, tic, p, i, run = 1400;
-    int forks = 0, merges = 0, deaths = 0, peak = 1, collapse_at = -1;
+    int forks = 0, merges = 0, deaths = 0, peak = 1, collapse_at = -1, maxlive = 64;
+    static int was_doubting[MV_SLOTS];
+    static uint8_t seen[MV_SLOTS][NAV_MAXSEC];   // where each timeline has been (for the viewer)
     FILE *fpos = NULL, *fev = NULL;
 
     if ((p = M_CheckParmWithArgs("-mvrun", 1)))
         run = atoi(myargv[p + 1]);
     mv_nomerge = M_CheckParm("-mvnomerge") > 0;
+    if ((p = M_CheckParmWithArgs("-mvmax", 1)))
+        maxlive = atoi(myargv[p + 1]);
     if ((p = M_CheckParmWithArgs("-mvcollapse", 1)))
         collapse_at = atoi(myargv[p + 1]);
     if ((p = M_CheckParmWithArgs("-mvout", 1)))
@@ -630,6 +683,15 @@ void MV_Tree(void)
             if (fpos)
                 fprintf(fpos, "%d,%d,%d,%d,%d,%d,%08x\n", tic, s, sl->x, sl->y, sl->health, sl->kills, sl->canon);
 
+            if (nav_mode && sl->wp >= 0 && sl->wp < NAV_MAXSEC && !seen[s][sl->wp])
+            {
+                seen[s][sl->wp] = 1;
+                if (fev) fprintf(fev, "%d,visit,%d,-1,%d\n", tic, s, sl->wp);
+            }
+            if (sl->event == EV_DOUBT && !was_doubting[s] && fev)
+                fprintf(fev, "%d,doubt,%d,-1,%d\n", tic, s, sl->wp);
+            was_doubting[s] = sl->event == EV_DOUBT;
+
             switch (sl->event)
             {
                 case EV_DEAD:
@@ -674,10 +736,14 @@ void MV_Tree(void)
 
                 case EV_DECISION:
                 {
-                    int k = wp[sl->wp].n, c;
+                    int k = nav_mode ? sl->k : wp[sl->wp].n, c, nlive = 0, q;
 
-                    if (k < 2 || nslots + k - 1 > MV_SLOTS)
+                    for (q = 0; q < nslots; q++)
+                        nlive += live[q];
+                    // over budget: the bot decides alone, without forking
+                    if (k < 2 || nslots + k - 1 > MV_SLOTS || nlive + k - 1 > maxlive)
                     {
+                        if (fev && k >= 2) fprintf(fev, "%d,decide_alone,%d,-1,%d\n", tic, s, sl->wp);
                         sl->cmd = CMD_FORK;     // no room: take option 0 alone
                         sl->fork_k = 1;
                         sl->fork_base = nslots;
@@ -695,6 +761,7 @@ void MV_Tree(void)
                     {
                         live[nslots] = 1;
                         parent[nslots] = s;
+                        memcpy(seen[nslots], seen[s], sizeof(seen[s]));
                         if (fev) fprintf(fev, "%d,fork,%d,%d,%d\n", tic, s, nslots, sl->wp);
                         nslots++;
                     }
@@ -704,7 +771,17 @@ void MV_Tree(void)
         }
 
         if (tic == collapse_at)
-            mv_collapse(nslots, live, tic, fev);
+        {
+            int b = mv_collapse(nslots, live, tic, fev), k;
+            // what the survivor now knows: the rooms the others walked through
+            if (b >= 0 && nav_mode)
+                for (k = 0; k < NAV_MAXSEC; k++)
+                    if (S->brain[k] && !seen[b][k])
+                    {
+                        seen[b][k] = 1;
+                        if (fev) fprintf(fev, "%d,inherit,%d,-1,%d\n", tic, b, k);
+                    }
+        }
 
         {
             int now = 0;
