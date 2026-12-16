@@ -74,6 +74,7 @@
 #include "statdump.h"
 
 #include "d_main.h"
+#include "mv.h"
 
 #include "doom_icon.c"
 
@@ -2032,6 +2033,9 @@ void D_DoomMain (void)
 	else
 	    D_StartTitle ();                // start up intro loop
     }
+
+    if (M_CheckParm("-multiverse"))
+        MV_Run();       // never returns
 
     D_DoomLoop ();  // never returns
 }

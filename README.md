@@ -1,3 +1,5 @@
+> **This is the Doom multiverse fork.** See [MULTIVERSE.md](MULTIVERSE.md) for what it adds. Everything below is upstream Chocolate Doom's README.
+
 # Chocolate Doom
 
 Chocolate Doom aims to accurately reproduce the original DOS version of

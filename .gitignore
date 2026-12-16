@@ -65,3 +65,8 @@ GTAGS
 # clangd settings
 /.cache/clangd
 compile_commands.json
+/build*/
+*.csv
+*.png
+*.wad
+__pycache__/
