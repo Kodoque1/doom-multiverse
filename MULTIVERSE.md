@@ -212,10 +212,27 @@ to do, what it can and cannot reach.
 
 `-mvtrace PREFIX` records, beside the run's own logs, the physical frame behind
 every writable page of every universe (from `/proc/PID/pagemap`), the pages one
-universe writes each tic (by hashing them), page faults and time per tic, and the
-cost of each fork and collapse. `tools/export_trace.py`, `tools/export_paths.py` and `tools/build_underneath.py`
-turn two traced runs into `viewer/underneath.html`: the marines on their real
-paths, each carrying the pages its world alone owns.
+universe writes each tic (by hashing them), page faults and time per tic, the
+cost of each fork and collapse, and where each object lives (the level's arrays,
+every monster and item). `-mvtracedense N` samples every tic until tic N.
+
+`viewer/underneath.html` shows it on the level itself, drawn in 3D from its floor
+heights at one fixed isometric angle, with a camera that glides to keep the living
+worlds in frame:
+
+- **The slab** is one world's memory, a square per page, folded along a Hilbert
+  curve so neighbours in memory are neighbours on screen. Point at a square to
+  read what lives there.
+- **The peel:** at the first fork, each page a world writes leaves the slab and
+  flies to that world's marine. 10 pages in the fork's own tic, 62 in the next
+  (the clock, the random index, the marine, the bot's memory, and the level's
+  lines, which Doom stamps during sight checks), then one now and then.
+- **The river** is physical memory over time: a band every world shares, and one
+  thin layer per world on top. Drag it to move through the run.
+- One colour for a page a world alone owns, one bar scale throughout.
+
+`tools/export_stage.py` and `tools/build_underneath.py` build the page from two
+traced runs.
 
 - **A universe is ~4,000 pages.** One headless Doom can write 3,908 pages on the
   test map (15 MB) and 4,136 on MAP01.
@@ -247,10 +264,9 @@ since everything it reads was already private.
 build/src/chocolate-doom ... -file maps/diamond.wad -warp 1 -skill 4 -multiverse -mvmode tree \
     -mvrun 400 -mvout dia -mvtrace dia -mvtraceevery 1 -mvtracewrites
 build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multiverse -mvmode tree \
-    -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout m01 -mvtrace m01 -mvtracewrites
-python3 tools/export_trace.py dia m01 > trace.json
-python3 tools/export_paths.py maps/diamond.wad dia maps/fd2map01.wad m01 > paths.json
-python3 tools/build_underneath.py trace.json paths.json
+    -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout m01 -mvtrace m01 -mvtracedense 400 -mvtracewrites
+python3 tools/export_stage.py maps/fd2map01.wad m01 maps/diamond.wad dia > stage.json
+python3 tools/build_underneath.py stage.json
 ```
 
 ## Viewer
