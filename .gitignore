@@ -66,6 +66,7 @@ GTAGS
 /.cache/clangd
 compile_commands.json
 /build*/
+!viewer/runs/*.json
 *.csv
 *.png
 *.wad

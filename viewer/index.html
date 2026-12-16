@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Doom multiverse</title>
+<meta name="claude:search" content="A replay viewer for a Doom multiverse experiment: one game of Doom forks into many timelines, some of which merge back into one when their worlds become identical. The left panel is a top-down automap with a dot for every living timeline; the right panel is the timeline graph, with forks, merges and fights. Play, pause, scrub and switch between three recorded runs; it resembles a branching git history drawn beside a Doom automap.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oxanium:wght@500;700&family=Inter:wght@400;500&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#0b0b0d;--panel:#000;--ink:#ece9e4;--mute:#9a958d;--line:#26262a;--wall:#e03a2f;--door:#7d6f36;--tl:#f2f2f2;--fought:#f5b23a;--merge:#3ccf6e;--dead:#ff5a4f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:20px 16px 48px}
+h1,h2,.fig b{font-family:Oxanium,Inter,sans-serif;font-weight:700}
+button{font:inherit;color:var(--ink);background:#17171a;border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:#000;border-color:var(--ink)}
+button:focus-visible,input:focus-visible,canvas:focus-visible{outline:2px solid var(--fought);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<style>
+header h1{font-size:clamp(30px,5vw,48px);line-height:1.05;margin:0 0 8px}
+header p{margin:0;color:var(--mute);max-width:70ch}
+.runs{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 14px}
+</style>
+<header>
+  <h1 id="title">32 possible histories, 6 worlds</h1>
+  <p id="lede">One game of Doom, played by a bot. At every choice the universe forks with fork(2); when two timelines reach identical worlds at the same instant, they merge back into one.</p>
+</header>
+<div class="runs" role="group" aria-label="Recorded run">
+  <button data-run="diamond" aria-pressed="false">Diamond</button>
+  <button data-run="galton" aria-pressed="true">Galton board</button>
+  <button data-run="galton_danger" aria-pressed="false">With monsters</button>
+</div>
+
+<style>
+.stage{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:12px}
+.stage canvas{display:block;width:100%;height:min(68vh,620px);background:var(--panel);border-radius:10px}
+.stage figure{margin:0}
+.stage figcaption{color:var(--mute);font-size:13px;padding:6px 2px 0}
+@media(max-width:760px){.stage{grid-template-columns:minmax(0,1fr)}.stage canvas{height:62vw;min-height:300px}}
+</style>
+<section class="stage">
+  <figure><canvas id="map" tabindex="0" aria-label="Automap: one dot per living timeline"></canvas>
+    <figcaption>The level from above: red triangles are monsters. One dot per living timeline, amber once it has fought.</figcaption></figure>
+  <figure><canvas id="tree" tabindex="0" aria-label="Timeline graph, game time going up"></canvas>
+    <figcaption>Every timeline, game time going up. Forks split a line, green joins are merges.</figcaption></figure>
+</section>
+
+<style>
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:14px 0}
+.ctl input[type=range]{flex:1 1 260px;accent-color:var(--fought);height:44px}
+.ctl output{font-family:Oxanium,sans-serif;min-width:9ch;color:var(--mute)}
+.speed{display:flex;gap:6px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:6px 0 28px}
+.fig{border-top:1px solid var(--line);padding-top:8px}
+.fig b{display:block;font-size:34px;line-height:1.1}
+.fig span{color:var(--mute);font-size:14px}
+.fig.m b{color:var(--merge)}.fig.f b{color:var(--fought)}
+</style>
+<div class="ctl">
+  <button id="play" aria-label="Play">Play</button>
+  <input id="scrub" type="range" min="0" max="639" value="0" aria-label="Game tic">
+  <output id="clock">tic 0</output>
+  <div class="speed" role="group" aria-label="Speed">
+    <button data-speed="0.5" aria-pressed="false">½×</button>
+    <button data-speed="1" aria-pressed="true">1×</button>
+    <button data-speed="3" aria-pressed="false">3×</button>
+  </div>
+</div>
+<div class="figs">
+  <div class="fig"><b id="nAlive">1</b><span>timelines alive now</span></div>
+  <div class="fig"><b id="nForks">0</b><span>forks so far</span></div>
+  <div class="fig m"><b id="nMerges">0</b><span>merges so far</span></div>
+  <div class="fig f"><b id="nFought">0</b><span>alive and have fought</span></div>
+  <div class="fig"><b id="nWithout">32</b><span>alive at the end without merging</span></div>
+</div>
+
+<style>
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:24px;border-top:1px solid var(--line);padding-top:20px}
+.notes h2{font-size:20px;margin:0 0 6px}
+.notes p{margin:0 0 10px;color:#cfcac2;max-width:70ch}
+.notes a{color:var(--ink)}
+</style>
+<section class="notes">
+  <div>
+    <h2 id="runName">Galton board</h2>
+    <p id="runNote"></p>
+  </div>
+  <div>
+    <h2>A merge loses nothing</h2>
+    <p>Two timelines merge only if their whole world is identical at the same tic: the player, every monster, item and missile, every floor and ceiling, the random-number position, the bot's own state and the clock. Decorations such as teleport fog are the one thing left out.</p>
+    <p>Each run was replayed with merging switched off. On every tic the set of distinct worlds was the same as with merging on, so merging only ever removed copies.</p>
+  </div>
+  <div>
+    <h2>How it is made</h2>
+    <p>Chocolate Doom, run headless. A coordinator steps every timeline one tic at a time, so a run is reproducible to the byte. A fork is the real fork(2) system call, and the timeline's whole process is copied. The bot is written in C inside the engine and reads its route from the map.</p>
+    <p><a href="https://github.com/Kodoque1/doom-multiverse">Source on GitHub</a>. Maps are generated test levels; Freedoom 2 supplies the textures.</p>
+  </div>
+</section>
+
+</main>
+<script>
+{
+const RUNS = {
+  diamond: {name: "Diamond", note: "Three corridors from one room rejoin through a single teleporter pad. The bot forks into all three. Left and right land on the pad at the same tic in identical worlds and merge. The middle corridor holds an armor bonus, so its world differs and it stays apart."},
+  galton: {name: "Galton board", note: "Six layers of rooms. Each room's left exit teleports to one room of the next layer and its right exit to the neighbouring room. Every history that reaches a room has turned left and right the same number of times, so all of them land there at the same tic, as the same world, and merge. 32 paths, 6 worlds."},
+  galton_danger: {name: "With monsters", note: "The same board, but three rooms hold two zombiemen each. A timeline that fought carries the corpses, the spent bullets and the damage for ever, so it never merges with one that did not fight: history now matters, and 32 paths end as 17 worlds."}
+};
+const C = {wall:"#e03a2f", door:"#7d6f36", tl:"#f2f2f2", fought:"#f5b23a", merge:"#3ccf6e", dead:"#ff5a4f", grid:"#1b1b1f"};
+const $ = id => document.getElementById(id);
+const map = $("map"), tree = $("tree"), scrub = $("scrub");
+const cache = {};
+let run = null, t = 0, playing = false, speed = 1, last = 0, hover = -1, pinned = -1;
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function prep(d) {
+  d.timelines.forEach((L, i) => {
+    L.lane = i;
+    L.n = L.track.length / 2;
+    const k = L.marks.find(m => m[1] > 0);
+    L.fought = k ? k[0] : Infinity;
+  });
+  d.byId = {};
+  d.timelines.forEach(L => d.byId[L.id] = L);
+  return d;
+}
+async function load(name) {
+  if (!cache[name]) {
+    const r = await fetch("runs/" + name + ".json");
+    cache[name] = prep(await r.json());
+  }
+  run = cache[name];
+  document.querySelectorAll("[data-run]").forEach(b => b.setAttribute("aria-pressed", b.dataset.run === name));
+  const ends = run.timelines.filter(L => L.end === "end").length;
+  $("title").textContent = run.withoutMerging + " possible histories, " + ends + (ends === 1 ? " world" : " worlds");
+  $("runName").textContent = RUNS[name].name;
+  $("runNote").textContent = RUNS[name].note;
+  $("nWithout").textContent = run.withoutMerging;
+  scrub.max = run.tics - 1;
+  hover = pinned = -1;
+  t = reduce ? run.tics - 1 : 0;
+  setPlaying(!reduce);
+  draw();
+}
+
+function pos(L, tic) {
+  const i = Math.max(0, Math.min(L.n - 1, Math.round(tic) - L.born));
+  return [L.track[2 * i], L.track[2 * i + 1]];
+}
+const alive = (L, tic) => tic >= L.born && tic <= L.endTic;
+
+function fit(cv) {
+  const r = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * r) || cv.height !== Math.round(h * r)) { cv.width = Math.round(w * r); cv.height = Math.round(h * r); }
+  const g = cv.getContext("2d");
+  g.setTransform(r, 0, 0, r, 0, 0);
+  g.clearRect(0, 0, w, h);
+  return [g, w, h];
+}
+function mapXf(w, h) {
+  const [x0, y0, x1, y1] = run.bounds, m = 18;
+  const s = Math.min((w - 2 * m) / (x1 - x0), (h - 2 * m) / (y1 - y0));
+  const ox = (w - s * (x1 - x0)) / 2, oy = (h - s * (y1 - y0)) / 2;
+  return [s, (x, y) => [ox + (x - x0) * s, h - oy - (y - y0) * s]];
+}
+
+function drawMap() {
+  const [g, w, h] = fit(map), [s, P] = mapXf(w, h);
+  const lines = (arr, col, lw) => {
+    g.strokeStyle = col; g.lineWidth = lw; g.beginPath();
+    for (let i = 0; i < arr.length; i += 4) { const a = P(arr[i], arr[i + 1]), b = P(arr[i + 2], arr[i + 3]); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); }
+    g.stroke();
+  };
+  lines(run.doors, C.door, 1);
+  lines(run.walls, C.wall, 1.4);
+  // monsters where the map places them, as the automap's cheat view draws them
+  g.fillStyle = C.wall;
+  for (let i = 0; i < run.monsters.length; i += 2) {
+    const [x, y] = P(run.monsters[i], run.monsters[i + 1]);
+    g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x - 4.5, y + 3.5); g.lineTo(x + 4.5, y + 3.5); g.fill();
+  }
+  const sel = pinned >= 0 ? pinned : hover;
+  g.lineCap = "round";
+  for (const L of run.timelines) {
+    if (!alive(L, t)) continue;
+    const on = L.lane === sel, from = on ? L.born : Math.max(L.born, t - 70);
+    let prev = null;
+    for (let k = Math.floor(from); k <= t; k++) {
+      const p = P(...pos(L, k));
+      if (prev && Math.abs(p[0] - prev[0]) + Math.abs(p[1] - prev[1]) < 200 * s) {
+        g.strokeStyle = k >= L.fought ? C.fought : C.tl;
+        g.globalAlpha = on ? 0.9 : 0.5 * (1 - (t - k) / 72);
+        g.lineWidth = on ? 2.2 : 1.4;
+        g.beginPath(); g.moveTo(prev[0], prev[1]); g.lineTo(p[0], p[1]); g.stroke();
+      }
+      prev = p;
+    }
+  }
+  g.globalAlpha = 1;
+  for (const L of run.timelines) {
+    // merges and forks pulse where they happen
+    if (L.end === "merge" && t >= L.endTic && t < L.endTic + 24) ring(g, P(...pos(L, L.endTic)), 4 + (t - L.endTic) * 0.9, C.merge, 1 - (t - L.endTic) / 24);
+    if (L.parent >= 0 && t >= L.born && t < L.born + 18) ring(g, P(...pos(L, L.born)), 3 + (t - L.born) * 0.7, C.tl, 1 - (t - L.born) / 18);
+    if (L.end === "death" && t >= L.endTic) ring(g, P(...pos(L, L.endTic)), 5, C.dead, 1);
+  }
+  for (const L of run.timelines) {
+    if (!alive(L, t)) continue;
+    const p = P(...pos(L, t));
+    g.fillStyle = t >= L.fought ? C.fought : C.tl;
+    g.beginPath(); g.arc(p[0], p[1], L.lane === sel ? 5.5 : 3.6, 0, 7); g.fill();
+  }
+}
+function ring(g, p, r, col, a) {
+  g.globalAlpha = Math.max(0, a); g.strokeStyle = col; g.lineWidth = 1.6;
+  g.beginPath(); g.arc(p[0], p[1], r, 0, 7); g.stroke(); g.globalAlpha = 1;
+}
+
+function treeXf(w, h) {
+  const n = run.timelines.length, mx = 22, top = 14, bot = 14;
+  const X = lane => n === 1 ? w / 2 : mx + lane * (w - 2 * mx) / (n - 1);
+  const Y = tic => h - bot - tic / (run.tics - 1) * (h - top - bot);
+  return [X, Y];
+}
+function drawTree() {
+  const [g, w, h] = fit(tree), [X, Y] = treeXf(w, h);
+  const sel = pinned >= 0 ? pinned : hover;
+  const seg = (x1, y1, x2, y2) => { g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); };
+  g.lineCap = "round";
+  for (const pass of [0, 1]) {            // 0: the whole run, faint; 1: what has happened by now
+    for (const L of run.timelines) {
+      const end = pass ? Math.min(L.endTic, t) : L.endTic;
+      if (pass && t < L.born) continue;
+      const on = L.lane === sel;
+      g.globalAlpha = pass ? 1 : 0.16;
+      g.lineWidth = on ? 3 : 1.6;
+      const x = X(L.lane);
+      if (L.parent >= 0) {
+        const P0 = run.byId[L.parent];
+        g.strokeStyle = L.born - 1 >= L.fought ? C.fought : C.tl;
+        seg(X(P0.lane), Y(L.born - 1), x, Y(L.born));
+      }
+      // white until it first fights, amber after
+      const f = Math.max(L.born, Math.min(L.fought, end));
+      g.strokeStyle = C.tl; seg(x, Y(L.born), x, Y(f));
+      if (end > f) { g.strokeStyle = C.fought; seg(x, Y(f), x, Y(end)); }
+      if (L.end === "merge" && (!pass || t >= L.endTic)) {
+        const I = run.byId[L.into];
+        g.strokeStyle = C.merge; seg(x, Y(L.endTic), X(I.lane), Y(L.endTic) - 7);
+        g.fillStyle = C.merge; g.beginPath(); g.arc(X(I.lane), Y(L.endTic) - 7, pass ? 3.6 : 2.6, 0, 7); g.fill();
+      }
+      if (L.end === "death" && (!pass || t >= L.endTic)) { g.globalAlpha = pass ? 1 : 0.3; ring(g, [x, Y(L.endTic)], 4, C.dead, pass ? 1 : 0.3); }
+    }
+  }
+  g.globalAlpha = 1;
+  g.strokeStyle = "#ffffff33"; g.lineWidth = 1; seg(0, Y(t), w, Y(t));
+}
+
+function figures() {
+  let a = 0, f = 0, m = 0, fo = 0;
+  for (const L of run.timelines) {
+    if (alive(L, t)) { a++; if (t >= L.fought) fo++; }
+    if (L.parent >= 0 && L.born <= t) f++;
+    if (L.end === "merge" && L.endTic <= t) m++;
+  }
+  // a fork into k makes k-1 new lines; count fork EVENTS, not children
+  const forkTics = new Set(run.timelines.filter(L => L.parent >= 0 && L.born <= t).map(L => L.parent + ":" + L.born));
+  $("nAlive").textContent = a;
+  $("nForks").textContent = forkTics.size;
+  $("nMerges").textContent = m;
+  $("nFought").textContent = fo;
+  $("clock").textContent = "tic " + Math.round(t) + " · " + (t / 35).toFixed(1) + " s";
+  scrub.value = Math.round(t);
+}
+function draw() { if (!run) return; drawMap(); drawTree(); figures(); }
+
+function setPlaying(p) {
+  playing = p;
+  $("play").textContent = p ? "Pause" : "Play";
+  $("play").setAttribute("aria-label", p ? "Pause" : "Play");
+  if (p) { if (t >= run.tics - 1) t = 0; last = performance.now(); requestAnimationFrame(tick); }
+}
+function tick(now) {
+  if (!playing) return;
+  t = Math.min(run.tics - 1, t + (now - last) / 1000 * 35 * speed);
+  last = now;
+  draw();
+  if (t >= run.tics - 1) { setPlaying(false); return; }
+  requestAnimationFrame(tick);
+}
+
+// linking: point at a lane or a dot, and the same timeline lights up in both views
+function laneAt(e) {
+  const r = tree.getBoundingClientRect(), [X] = treeXf(r.width, r.height);
+  let best = -1, bd = 14;
+  for (const L of run.timelines) { const d = Math.abs(X(L.lane) - (e.clientX - r.left)); if (d < bd) { bd = d; best = L.lane; } }
+  return best;
+}
+function dotAt(e) {
+  const r = map.getBoundingClientRect(), [, P] = mapXf(r.width, r.height);
+  let best = -1, bd = 14;
+  for (const L of run.timelines) {
+    if (!alive(L, t)) continue;
+    const p = P(...pos(L, t)), d = Math.hypot(p[0] - (e.clientX - r.left), p[1] - (e.clientY - r.top));
+    if (d < bd) { bd = d; best = L.lane; }
+  }
+  return best;
+}
+tree.addEventListener("pointermove", e => { hover = laneAt(e); if (!playing) draw(); });
+map.addEventListener("pointermove", e => { hover = dotAt(e); if (!playing) draw(); });
+for (const cv of [tree, map]) cv.addEventListener("pointerleave", () => { hover = -1; if (!playing) draw(); });
+tree.addEventListener("click", e => { const l = laneAt(e); pinned = l === pinned ? -1 : l; draw(); });
+map.addEventListener("click", e => { const l = dotAt(e); pinned = l === pinned ? -1 : l; draw(); });
+
+$("play").addEventListener("click", () => setPlaying(!playing));
+scrub.addEventListener("input", () => { t = +scrub.value; setPlaying(false); draw(); });
+document.querySelectorAll("[data-speed]").forEach(b => b.addEventListener("click", () => {
+  speed = +b.dataset.speed;
+  document.querySelectorAll("[data-speed]").forEach(x => x.setAttribute("aria-pressed", x === b));
+}));
+document.querySelectorAll("[data-run]").forEach(b => b.addEventListener("click", () => load(b.dataset.run)));
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && e.target.tagName !== "BUTTON" && e.target.tagName !== "INPUT") { e.preventDefault(); setPlaying(!playing); }
+});
+const ro = new ResizeObserver(() => draw());
+ro.observe(map); ro.observe(tree);
+load("galton");
+}
+</script>
+</body>
+</html>

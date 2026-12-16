@@ -108,6 +108,10 @@ Bugs the audit caught on the way, now fixed:
   first, and by then Doom's teleport freeze had expired, so it walked back toward
   the alcove it came from, into a wall. Teleports are now checked before combat.
 
+## Viewer
+
+`viewer/index.html` replays recorded runs. The left panel is the automap, with one dot per living timeline. The right panel is the timeline graph, with forks, merges, and amber once a timeline has fought. The two are linked: point at a lane or a dot to light up the same timeline in both. `tools/export_run.py MAP.wad RUN NAME > viewer/runs/NAME.json` exports a run. Serve the folder (`python3 -m http.server`) rather than opening the file directly, since the page fetches its runs.
+
 ## Build and run
 
 ```sh
@@ -135,5 +139,6 @@ Doom 2 IWAD works.
 - `tools/mkmap.py`: rooms, things and the bot's route into a vanilla map
 - `tools/plot_trails.py`, `tools/plot_tree.py`: draw a run
 - `tools/audit_merges.py`: checks a run with merges against the same run without
+- `tools/export_run.py`, `viewer/`: the replay viewer and its data
 
 The rest is upstream Chocolate Doom, see `README.md`.
