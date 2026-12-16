@@ -1,104 +1,77 @@
-> **This is the Doom multiverse fork.** See [MULTIVERSE.md](MULTIVERSE.md) for what it adds. Everything below is upstream Chocolate Doom's README.
+# Doom multiverse
 
-# Chocolate Doom
+Doom universes that `fork(2)` when the player hesitates, run side by side, merge
+back when they become the same world, and collapse into one.
 
-Chocolate Doom aims to accurately reproduce the original DOS version of
-Doom and other games based on the Doom engine in a form that can be
-run on modern computers.
+**[Watch the 31-second demo](media/highlights.mp4)**: one timeline of Freedoom 2 MAP01, watched from inside. The screen on the
+wall shows its twin's view, live; the automap shows every other timeline's
+marine; at tic 4000 the 32 worlds collapse into one.
 
-Originally, Chocolate Doom was only a Doom source port. The project
-now includes ports of Heretic and Hexen, and Strife.
+## What it does
 
-Chocolate Doom’s aims are:
+This is [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with a
+`-multiverse` mode.
 
- * To always be 100% Free and Open Source software.
- * Portability to as many different operating systems as possible.
- * Accurate reproduction of the original DOS versions of the games,
-   including bugs.
- * Compatibility with the DOS demo, configuration and savegame files.
- * To provide an accurate retro “feel” (display and input should
-   behave the same).
+- **A bot that doubts.** It explores the level by itself (doors, lifts,
+  switches, teleporters, the exit). When two goals are about as near as each
+  other but lie in different directions, it hesitates, and the universe forks:
+  the real system call, one process per timeline. Each copy remembers which way
+  it went, and leaves the other way to its other self.
+- **Exact merges.** Every tic each timeline hashes its world (marine, monsters,
+  random-number index, clock, the bot's memory). Two timelines with the same
+  hash at a checkpoint are the same world, and one of them stops. A check mode
+  replays the run without merging and confirms nothing was lost.
+- **Collapse.** Every object sits at the same address in every timeline, since
+  they all descend from one level load. The survivor reads the others' monsters
+  and memories in place (`process_vm_readv`, the primitive behind whitequark's
+  [unfork](https://github.com/whitequark/unfork)) and inherits their kills and
+  every room they saw.
+- **Watching from inside.** A window on one timeline: wall screens that look
+  into its twin, and an automap with the other timelines' marines.
 
-More information about the philosophy and design behind Chocolate Doom
-can be found in the PHILOSOPHY file distributed with the source code.
+## Measured, Freedoom 2 MAP01, skill 3, at most 32 timelines
 
-## Setting up gameplay
+| | |
+|---|---|
+| timelines | 78 (77 forks), 34 finished the level, 13 died |
+| first exit | tic 6753 with a collapse at tic 4000; tic 7394 for one marine that never forks |
+| collapse | 32 worlds into one: 589 memory reads, 19 ms |
+| memory | 32 worlds in 26 MB; as 32 copies, 517 MB. A world costs ~84 pages of its own |
 
-For instructions on how to set up Chocolate Doom for play, see the
-INSTALL file.
+Runs are deterministic: the same command gives byte-identical logs, whether or
+not anything is drawn.
 
-## Configuration File
+## Also in this repository
 
-Chocolate Doom is compatible with the DOS Doom configuration file
-(normally named `default.cfg`). Existing configuration files for DOS
-Doom should therefore simply work out of the box. However, Chocolate
-Doom also provides some extra settings. These are stored in a
-separate file named `chocolate-doom.cfg`.
+- `viewer/index.html`: replays a run from outside, the automap and the timeline
+  tree side by side.
+- `viewer/underneath.html`: what the kernel does meanwhile (copy-on-write page
+  by page, on the level in 3D), built from a traced run.
+- [MULTIVERSE.md](MULTIVERSE.md): how everything works, every measurement, and
+  every command.
 
-The configuration can be edited using the chocolate-setup tool.
+## Build and run
 
-## Command line options
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_FluidSynth=ON
+cmake --build build --target chocolate-doom -j
+pip install numpy          # for the tools; zdbsp must be installed too
 
-Chocolate Doom supports a number of command line parameters, including
-some extras that were not originally suported by the DOS versions. For
-binary distributions, see the CMDLINE file included with your
-download; more information is also available on the Chocolate Doom
-website.
-
-## Playing TCs
-
-With Vanilla Doom there is no way to include sprites in PWAD files.
-Chocolate Doom’s ‘-file’ command line option behaves exactly the same
-as Vanilla Doom, and trying to play TCs by adding the WAD files using
-‘-file’ will not work.
-
-Many Total Conversions (TCs) are distributed as a PWAD file which must
-be merged into the main IWAD. Typically a copy of DEUSF.EXE is
-included which performs this merge. Chocolate Doom includes a new
-option, ‘-merge’, which will simulate this merge. Essentially, the
-WAD directory is merged in memory, removing the need to modify the
-IWAD on disk.
-
-To play TCs using Chocolate Doom, run like this:
-
-```
-chocolate-doom -merge thetc.wad
-```
-
-Here are some examples:
-
-```
-chocolate-doom -merge batman.wad -deh batman.deh vbatman.deh  (Batman Doom)
-chocolate-doom -merge aoddoom1.wad -deh aoddoom1.deh  (Army of Darkness Doom)
+python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
+build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
+    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout run
+python3 tools/screens.py freedoom2.wad maps/fd2map01.wad run
+build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
+    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvdemo
 ```
 
-## Other information
+Keys: Tab automap, left/right another timeline, A back to the automatic
+director, Esc quit. `-mvrecord out.mp4` records instead of opening a window
+(needs ffmpeg). Linux only: it is built on `fork`, shared memory and `/proc`.
 
- * Chocolate Doom includes a number of different options for music
-   playback. See the README.Music file for more details.
+The IWAD is not included. [Freedoom](https://freedoom.github.io/) is free.
 
- * More information, including information about how to play various
-   classic TCs, is available on the Chocolate Doom website:
+## Licence
 
-     https://www.chocolate-doom.org/
-
-   You are encouraged to sign up and contribute any useful information
-   you may have regarding the port!
-
- * Chocolate Doom is not perfect. Although it aims to accurately
-   emulate and reproduce the DOS executables, some behavior can be very
-   difficult to reproduce. Because of the nature of the project, you
-   may also encounter Vanilla Doom bugs; these are intentionally
-   present; see the NOT-BUGS file for more information.
-
-   New bug reports, feedback, questions or suggestions can be submitted
-   to the issue tracker on Github:
-
-     https://github.com/chocolate-doom/chocolate-doom/issues
-
- * Source code patches are welcome, but please follow the style
-   guidelines - see the file named HACKING included with the source
-   distribution.
-
- * Chocolate Doom is distributed under the GNU GPL. See the COPYING
-   file for more information.
+GPL-2.0, like Chocolate Doom; its own README is
+[README.chocolate-doom.md](README.chocolate-doom.md). Built with Claude Code.

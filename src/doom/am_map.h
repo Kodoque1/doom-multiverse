@@ -21,6 +21,8 @@
 
 #include "d_event.h"
 #include "m_cheat.h"
+#include "m_fixed.h"
+#include "tables.h"
 
 // Used by ST StatusBar stuff.
 #define AM_MSGHEADER (('a'<<24)+('m'<<16))
@@ -45,5 +47,11 @@ void AM_Stop (void);
 
 extern cheatseq_t cheat_amap;
 
+
+// The multiverse demo (mv_demo.c)
+extern void (*AM_ExtraDrawer)(void);
+void AM_DrawArrow(fixed_t x, fixed_t y, angle_t angle, int color, int px);
+void AM_DrawCross(fixed_t x, fixed_t y, int color, int px);
+void AM_ShowWholeMap(void);
 
 #endif

@@ -17,6 +17,7 @@ add_library(doom STATIC
             mv_tree.c
             mv_nav.c        mv_nav.h
             mv_trace.c      mv_trace.h
+            mv_demo.c       mv_demo.h
             d_net.c
                             doomdata.h
             doomdef.c       doomdef.h

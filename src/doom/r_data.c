@@ -34,6 +34,7 @@
 
 #include "doomstat.h"
 #include "r_sky.h"
+#include "mv_demo.h"
 
 
 #include "r_data.h"
@@ -384,6 +385,10 @@ R_GetColumn
     int		lump;
     int		ofs;
 	
+    // a screen that looks into another timeline (mv_demo.c)
+    if (tex == mvd_screentex)
+        return MVD_ScreenColumn(col);
+
     col &= texturewidthmask[tex];
     lump = texturecolumnlump[tex][col];
     ofs = texturecolumnofs[tex][col];

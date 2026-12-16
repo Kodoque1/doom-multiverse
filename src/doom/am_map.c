@@ -1354,6 +1354,35 @@ void AM_drawCrosshair(int color)
 
 }
 
+// The multiverse demo draws the other timelines' marines on this map.
+void (*AM_ExtraDrawer)(void) = NULL;
+
+// An arrow `px` pixels long whatever the zoom: on the whole-level view
+// Doom's own player arrow is two pixels long.
+void AM_DrawArrow(fixed_t x, fixed_t y, angle_t angle, int color, int px)
+{
+    fixed_t sc = FixedDiv(FTOM(px), (8 * PLAYERRADIUS) / 7);
+    AM_drawLineCharacter(player_arrow, arrlen(player_arrow), sc < FRACUNIT ? 0 : sc, angle, color, x, y);
+}
+
+void AM_DrawCross(fixed_t x, fixed_t y, int color, int px)
+{
+    mline_t l;
+    fixed_t r = FTOM(px);
+
+    l.a.x = x - r; l.a.y = y - r; l.b.x = x + r; l.b.y = y + r;
+    AM_drawMline(&l, color);
+    l.a.y = y + r; l.b.y = y - r;
+    AM_drawMline(&l, color);
+}
+
+// The whole level at once, not following the marine.
+void AM_ShowWholeMap(void)
+{
+    followplayer = 0;
+    AM_minOutWindowScale();
+}
+
 void AM_Drawer (void)
 {
     if (!automapactive) return;
@@ -1363,6 +1392,8 @@ void AM_Drawer (void)
 	AM_drawGrid(GRIDCOLORS);
     AM_drawWalls();
     AM_drawPlayers();
+    if (AM_ExtraDrawer)
+        AM_ExtraDrawer();
     if (cheating==2)
 	AM_drawThings(THINGCOLORS, THINGRANGE);
     AM_drawCrosshair(XHAIRCOLORS);

@@ -269,6 +269,56 @@ python3 tools/export_stage.py maps/fd2map01.wad m01 maps/diamond.wad dia > stage
 python3 tools/build_underneath.py stage.json
 ```
 
+## Watching from inside
+
+`-mvdemo` opens a window on one timeline and shows it as Doom: its view, its
+status bar, its automap. `-mvrecord FILE.mp4` records the same thing (through
+ffmpeg) instead of opening a window. `media/highlights.mp4` is a 31-second cut
+of the MAP01 run with a collapse.
+
+Every timeline draws its own frame, in its own process, into shared memory; the
+coordinator only shows it. Only the timeline being watched and its twin draw
+(two renders a tic), so the multiverse runs at 35 tics a second while it is
+being watched.
+
+- **The automap** (Tab) shows the other timelines' marines. White: this one.
+  Green: its twin, the timeline it last forked from or into. Grey: the others.
+  A blue cross: one that died. The rooms shown are the ones this marine's bot
+  remembers, so at a collapse the survivor's map fills in with every room its
+  other selves walked through.
+- **Screens** on four walls show the twin's view, live, status bar included.
+  Static once the twin has died, its last frame once it has left the level,
+  black once it has merged or collapsed away. The twin's own screens show this
+  world one tic late: the two universes look at each other.
+  `tools/screens.py` chooses the walls from a recorded run: one-storey walls
+  that marines face from within 700 units with nothing in between, scored over
+  every timeline, at least 640 units apart. It paints them with a texture the
+  map never uses (`BIGDOOR2` on MAP01) and names it in an `MVSCREEN` lump;
+  `R_GetColumn` hands that texture's columns to the demo, which fills them from
+  the twin's frame. Doom repeats a wall texture every 128 rows, so only walls
+  up to one storey high qualify.
+- **The director** follows timeline 0. When the followed world ends it moves to
+  the twin, or the nearest living ancestor; at a collapse, to the survivor. It
+  opens the automap for three seconds every thirty, and around the collapse.
+  Captions name forks, deaths, exits and the first screen sighting.
+
+Keys: Tab automap, left/right another timeline, A back to the director, Esc
+quit.
+
+Drawing changes nothing the game runs on. `NetUpdate`, the one renderer call
+that reaches game input, is off (`singletics`), and nothing the renderer writes
+is in the equivalence hash. Measured: the MAP01 run's events are byte-identical
+with and without the screens in the map, and with and without drawing.
+
+```sh
+python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
+build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
+    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout run
+python3 tools/screens.py freedoom2.wad maps/fd2map01.wad run
+build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
+    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvdemo
+```
+
 ## Viewer
 
 `viewer/index.html` replays recorded runs. The left panel is the automap, with one dot per living timeline. The right panel is the timeline graph, with forks, merges, and amber once a timeline has fought. The two are linked: point at a lane or a dot to light up the same timeline in both. `tools/export_run.py MAP.wad RUN NAME > viewer/runs/NAME.json` exports a run. Serve the folder (`python3 -m http.server`) rather than opening the file directly, since the page fetches its runs.
@@ -298,6 +348,9 @@ Doom 2 IWAD works.
 - `src/doom/d_main.c`: three lines that enter it after `G_InitNew`
 - `src/doom/mv_tree.c`: the waypoint bot, the exact equivalence, the lockstep fork/merge/collapse runner
 - `src/doom/mv_trace.c`: the kernel-level tracer (`-mvtrace`)
+- `src/doom/mv_demo.c`: watching from inside (`-mvdemo`, `-mvrecord`): frames in shared memory, screens, automap marines, the director
+- `src/doom/am_map.c`, `src/doom/r_data.c`: the two hooks it needs (marines on the automap, the screen texture)
+- `tools/screens.py`: chooses the walls for the screens from a recorded run
 - `src/doom/mv_nav.c`: the real-map bot (navmesh, doors, lifts, switches, teleporters, exit, doubt, memory)
 - `tools/navmesh.py`: an existing map's navmesh, from GL nodes
 - `tools/mkmap.py`: rooms, things and the bot's route into a vanilla map
@@ -305,4 +358,4 @@ Doom 2 IWAD works.
 - `tools/audit_merges.py`: checks a run with merges against the same run without
 - `tools/export_run.py`, `viewer/`: the replay viewer and its data
 
-The rest is upstream Chocolate Doom, see `README.md`.
+The rest is upstream Chocolate Doom, see `README.chocolate-doom.md`.

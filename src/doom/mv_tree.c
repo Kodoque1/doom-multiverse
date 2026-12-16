@@ -55,6 +55,7 @@
 #include "mv.h"
 #include "mv_nav.h"
 #include "mv_trace.h"
+#include "mv_demo.h"
 #include <sys/resource.h>
 #include <time.h>
 
@@ -507,6 +508,7 @@ static void tl_loop(int me)
                     event = EV_DEAD;
                 if (gamestate != GS_LEVEL)
                     event = EV_EXIT;    // it pressed the exit: this timeline finished the level
+                MVD_Timeline(me, gametic);   // where it is, and its frame if someone watches
                 tl_publish(me, event);
                 clock_gettime(CLOCK_MONOTONIC, &t1);
                 getrusage(RUSAGE_SELF, &ru1);
@@ -631,6 +633,7 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
         if (live[s] && s != best)
         {
             if (fev) fprintf(fev, "%d,collapse,%d,%d,0\n", tic, s, best);
+            MVD_Event(tic, MVD_COLLAPSE, s, best);
             live[s] = 0;
             S->s[s].cmd = CMD_EXIT;
             sem_post(&S->s[s].go);
@@ -700,6 +703,7 @@ void MV_Tree(void)
     sem_init(&S->done, 1, 0);
     for (i = 0; i < MV_SLOTS; i++)
         sem_init(&S->s[i].go, 1, 0);
+    MVD_Init(MV_SLOTS);         // -mvdemo / -mvrecord: frames shared by every timeline
 
     // Timelines fork from timelines, so most of them are not this process's
     // children: become their reaper anyway.
@@ -714,6 +718,7 @@ void MV_Tree(void)
     live[0] = 1;
     parent[0] = -1;
     if (fev) fprintf(fev, "0,start,0,-1,0\n");
+    MVD_Start();                // the window, in this process only: no timeline inherits it
 
     if (MVT_On())
     {
@@ -756,6 +761,9 @@ void MV_Tree(void)
     {
         int n = 0, s;
 
+        if (!MVD_BeforeTic(tic, live, nslots))
+            break;              // the viewer closed the window
+
         for (s = 0; s < nslots; s++)
             if (live[s])
             {
@@ -794,6 +802,7 @@ void MV_Tree(void)
                 case EV_EXIT:
                     exits++;
                     if (fev) fprintf(fev, "%d,exit,%d,-1,%d\n", tic, s, sl->wp);
+                    MVD_Event(tic, MVD_EXIT, s, -1);
                     live[s] = 0;
                     sl->cmd = CMD_EXIT;
                     sem_post(&sl->go);
@@ -802,6 +811,7 @@ void MV_Tree(void)
                 case EV_DEAD:
                     deaths++;
                     if (fev) fprintf(fev, "%d,death,%d,-1,%d\n", tic, s, sl->wp);
+                    MVD_Event(tic, MVD_DEATH, s, -1);
                     live[s] = 0;
                     sl->cmd = CMD_EXIT;
                     sem_post(&sl->go);
@@ -824,6 +834,7 @@ void MV_Tree(void)
                     {
                         merges++;
                         if (fev) fprintf(fev, "%d,merge,%d,%d,%d\n", tic, s, into, sl->wp);
+                        MVD_Event(tic, MVD_MERGE, s, into);
                         live[s] = 0;
                         sl->cmd = CMD_EXIT;
                         sem_post(&sl->go);
@@ -874,6 +885,7 @@ void MV_Tree(void)
                         parent[nslots] = s;
                         memcpy(seen[nslots], seen[s], sizeof(seen[s]));
                         if (fev) fprintf(fev, "%d,fork,%d,%d,%d\n", tic, s, nslots, sl->wp);
+                        MVD_Event(tic, MVD_FORK, s, nslots);
                         nslots++;
                     }
                     break;
@@ -921,6 +933,7 @@ void MV_Tree(void)
             if (trace_writes && live[0])
                 MVT_Writes(tic, S->s[0].pid);
         }
+        MVD_AfterTic(tic, live, nslots);
         while (waitpid(-1, NULL, WNOHANG) > 0)
             ;
     }
@@ -944,6 +957,7 @@ void MV_Tree(void)
     if (fpos) fclose(fpos);
     if (fev) fclose(fev);
     MVT_Close();
+    MVD_End();
     while (wait(NULL) > 0)
         ;
     fflush(stdout);
