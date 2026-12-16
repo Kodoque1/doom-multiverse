@@ -9,7 +9,9 @@
 // as open, at a cost. The route is a shortest path over the cells (Dijkstra with
 // a heap), steered portal by portal.
 //
-// WHAT IT WANTS. To see the level: the nearest sector it has not been in.
+// WHAT IT WANTS. To see the level: the nearest room it has not been in, or a
+// switch it has not pressed - and, once there is nothing else, the exit. It
+// calls lifts and waits for them, and walks through teleporters.
 //
 // DOUBT. When the two best rooms are about as near as each other but lie in
 // different directions, the bot cannot decide. It stops and looks one way, then
@@ -27,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <unistd.h>
 
 #include "doomdef.h"
 #include "doomstat.h"
@@ -43,21 +46,41 @@
 #define DOUBT_TICS   24          // how long the bot hesitates before the fork
 #define STUCK_TICS   70          // x2: tics without getting closer before giving a room up
 
-typedef struct { int sector, x, y, p0, np; } cell_t;
+typedef struct { int sector, x, y, p0, np, width, crack; } cell_t;
 typedef struct { int a, b, line, mx, my, cost; } port_t;
 
 static cell_t *cells;
 static port_t *ports;
 static int    *adj;              // per cell: the portals touching it
 static int     ncells, nports;
+static fixed_t spawnfloor[NAV_MAXSEC], spawnceil[NAV_MAXSEC];   // debug only
 static int     doorceil[NAV_MAXSEC];   // open ceiling of a door sector, or INT_MIN
+static int     liftlow[NAV_MAXSEC], lifthigh[NAV_MAXSEC];   // a lift's floors, or INT_MIN
+
+#define NAV_MAXSW 128
+#define NAV_MAXTP 128
+#define SW_BASE   10000           // a goal >= SW_BASE is a switch, not a room
+static struct { int line, cell, special, tag, x, y; } sw[NAV_MAXSW];
+static struct { int line, cell, dest, bx, by; } tp[NAV_MAXTP];
+static int nsw, ntp;
 
 // The bot's whole state: copied by every fork, hashed into the equivalence.
 static struct
 {
     uint8_t  visited[NAV_MAXSEC];
     uint8_t  ceded[NAV_MAXSEC];  // rooms its other self went to
-    int      goal;               // sector it is heading for, -1 = choosing
+    uint8_t  pressed[NAV_MAXSW]; // switches it has used
+    uint8_t  sw_ceded[NAV_MAXSW];
+    int      goal;               // sector it is heading for, SW_BASE + switch, -1 = choosing
+    int      using;              // tics spent pressing the switch it is at
+    int      wait_t;             // tics spent waiting for a lift
+    int      fight_t;            // tics of the current fight that changed nothing
+    int      fight_hp;           // the target's health when that count started
+    int      exit_tries;
+    int      repress_t;          // when it last re-armed the repeatable switches
+    fixed_t  lastx, lasty;       // where it was last tic
+    int      blocked_t;          // tics it has tried to walk and not moved         // failed attempts at the exit switch
+    int      calm_t;             // tics left ignoring monsters after a hopeless fight
     int      doubt;              // tics of hesitation left
     int      opt[NAV_MAXOPT], nopt;
     int      depth;              // how many times it has diverged
@@ -73,6 +96,12 @@ int Nav_Load(void)
     int lump = W_CheckNumForName("MVNAV"), len, i, pass;
     char *text;
 
+    for (i = 0; i < numsectors && i < NAV_MAXSEC; i++)
+    {
+        spawnfloor[i] = sectors[i].floorheight;
+        spawnceil[i] = sectors[i].ceilingheight;
+    }
+
     if (lump < 0)
         return 0;
     len = W_LumpLength(lump);
@@ -80,7 +109,8 @@ int Nav_Load(void)
     memcpy(text, W_CacheLumpNum(lump, PU_STATIC), len);
     text[len] = 0;
     for (i = 0; i < NAV_MAXSEC; i++)
-        doorceil[i] = INT_MIN;
+        doorceil[i] = liftlow[i] = lifthigh[i] = INT_MIN;
+    nsw = ntp = 0;
 
     for (pass = 0; pass < 2; pass++)
     {
@@ -101,6 +131,7 @@ int Nav_Load(void)
                     cells[a].sector = b;
                     cells[a].x = c;
                     cells[a].y = d;
+                    cells[a].width = sscanf(p + 1, "%*d %*d %*d %*d %d", &f) == 1 ? f : 9999;
                 }
                 if (a + 1 > nc)
                     nc = a + 1;
@@ -117,6 +148,25 @@ int Nav_Load(void)
             }
             else if (p[0] == 'D' && sscanf(p + 1, "%d %d", &a, &b) == 2 && a >= 0 && a < NAV_MAXSEC)
                 doorceil[a] = b;
+            else if (p[0] == 'L' && sscanf(p + 1, "%d %d %d", &a, &b, &c) == 3 && a >= 0 && a < NAV_MAXSEC)
+            {
+                liftlow[a] = b;
+                lifthigh[a] = c;
+            }
+            else if (pass && p[0] == 'S' && nsw < NAV_MAXSW
+                     && sscanf(p + 1, "%d %d %d %d %d %d", &a, &b, &c, &d, &f, &g) == 6)
+            {
+                sw[nsw].line = a; sw[nsw].cell = b; sw[nsw].special = c;
+                sw[nsw].tag = d; sw[nsw].x = f; sw[nsw].y = g;
+                nsw++;
+            }
+            else if (pass && p[0] == 'T' && ntp < NAV_MAXTP
+                     && sscanf(p + 1, "%d %d %d %d %d", &a, &b, &c, &d, &f) == 5)
+            {
+                tp[ntp].line = a; tp[ntp].cell = b; tp[ntp].dest = c;
+                tp[ntp].bx = d; tp[ntp].by = f;
+                ntp++;
+            }
             if (e)
                 *e = '\n';
             p = e ? e + 1 : p + strlen(p);
@@ -159,6 +209,31 @@ int Nav_Load(void)
         I_Error("mv: MVNAV has %d cells, the map %d subsectors - rebuild it with tools/navmesh.py",
                 ncells, numsubsectors);
 
+    // Cracks: a cell narrower than a marine (32 units) whose floor is below all
+    // its neighbours'. Nobody can stand at the bottom of one: a marine steps over
+    // it at the height of its banks, so that is the height the planner uses.
+    for (i = 0; i < ncells; i++)
+    {
+        int k, lo = INT_MAX, below = 1;
+        fixed_t f = sectors[cells[i].sector].floorheight;
+
+        cells[i].crack = INT_MIN;
+        if (cells[i].width >= 32 || cells[i].np == 0)
+            continue;
+        for (k = 0; k < cells[i].np; k++)
+        {
+            port_t *q = &ports[adj[cells[i].p0 + k]];
+            int o = q->a == i ? q->b : q->a;
+            fixed_t of = sectors[cells[o].sector].floorheight;
+            if (of <= f + 24 * FRACUNIT)
+                below = 0;
+            if (of < lo)
+                lo = of;
+        }
+        if (below)
+            cells[i].crack = lo;
+    }
+
     memset(&nb, 0, sizeof(nb));
     nb.goal = -1;
     return 1;
@@ -166,9 +241,32 @@ int Nav_Load(void)
 
 // ---------------------------------------------------------------- passability
 
+// The cell it stands in. Usually the one under its centre - but a marine is 32
+// units wide, and a crack narrower than that (an 8-unit gap 384 units deep, on
+// this level) is under its centre while it stands on the rim. Then it is in the
+// neighbouring cell whose floor it is actually standing on: otherwise it would
+// believe itself at the bottom of the crack, with no way out.
 static int cur_cell(mobj_t *mo)
 {
-    return (int)(R_PointInSubsector(mo->x, mo->y) - subsectors);
+    int c = (int)(R_PointInSubsector(mo->x, mo->y) - subsectors), i, best = c;
+    fixed_t bd = INT_MAX;
+
+    if (abs(sectors[cells[c].sector].floorheight - mo->floorz) <= 24 * FRACUNIT)
+        return c;
+    for (i = 0; i < nports; i++)
+    {
+        int o = ports[i].a == c ? ports[i].b : ports[i].b == c ? ports[i].a : -1;
+        fixed_t d;
+        if (o < 0 || abs(sectors[cells[o].sector].floorheight - mo->floorz) > 24 * FRACUNIT)
+            continue;
+        d = P_AproxDistance(ports[i].mx * FRACUNIT - mo->x, ports[i].my * FRACUNIT - mo->y);
+        if (d < bd)
+        {
+            bd = d;
+            best = o;
+        }
+    }
+    return best;
 }
 
 static fixed_t ceil_of(int s)
@@ -184,8 +282,25 @@ static int closed_door(int s)
     return doorceil[s] != INT_MIN && sectors[s].ceilingheight - sectors[s].floorheight < 56 * FRACUNIT;
 }
 
-// may the marine go from cell a into cell b, through portal q?
-static int passable(int a, int b, port_t *q)
+static int is_teleport_line(int line)
+{
+    int i;
+    for (i = 0; i < ntp; i++)
+        if (tp[i].line == line)
+            return 1;
+    return 0;
+}
+
+static fixed_t clampf(fixed_t v, fixed_t lo, fixed_t hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+// May the marine go from cell a into cell b, through portal q? With `plan` set,
+// a lift counts as being wherever it can be - at the level of the floor you step
+// from, or of the floor you step onto - because the bot knows how to call it.
+// Without it, only what is true this tic.
+static int passable_ex(int a, int b, port_t *q, int plan)
 {
     int sa = cells[a].sector, sb = cells[b].sector;
     fixed_t fa, fb, top;
@@ -194,10 +309,28 @@ static int passable(int a, int b, port_t *q)
         return 1;
     if (lines[q->line].flags & ML_BLOCKING)
         return 0;
+    // walking forward through a teleporter line takes you somewhere else entirely:
+    // that is a teleport edge of its own, not this portal
+    if (is_teleport_line(q->line) && lines[q->line].frontsector == &sectors[sa]
+        && lines[q->line].backsector == &sectors[sb])
+        return 0;
     fa = sectors[sa].floorheight;
     fb = sectors[sb].floorheight;
+    if (cells[a].crack != INT_MIN && fa < cells[a].crack)
+        fa = cells[a].crack;
+    if (cells[b].crack != INT_MIN && fb < cells[b].crack)
+        fb = cells[b].crack;
+    if (plan && sb < NAV_MAXSEC && liftlow[sb] != INT_MIN)
+        fb = clampf(fa, liftlow[sb] * FRACUNIT, lifthigh[sb] * FRACUNIT);
+    if (plan && sa < NAV_MAXSEC && liftlow[sa] != INT_MIN)
+        fa = clampf(fb, liftlow[sa] * FRACUNIT, lifthigh[sa] * FRACUNIT);
     top = ceil_of(sa) < ceil_of(sb) ? ceil_of(sa) : ceil_of(sb);
     return fb - fa <= 24 * FRACUNIT && top - (fa > fb ? fa : fb) >= 56 * FRACUNIT;
+}
+
+static int passable(int a, int b, port_t *q)
+{
+    return passable_ex(a, b, q, 1);
 }
 
 // ---------------------------------------------------------------- shortest paths
@@ -294,6 +427,23 @@ static void dijkstra(int from)
                     heap_up(b);
             }
         }
+        for (i = 0; i < ntp; i++)           // teleporters leaving this cell
+        {
+            int b = tp[i].dest, d;
+            if (tp[i].cell != c || b < 0 || hpos[b] == -2)
+                continue;
+            d = dist[c] + abs(cells[c].x - tp[i].bx) + abs(cells[c].y - tp[i].by) + 64;
+            if (d < dist[b])
+            {
+                dist[b] = d;
+                prevc[b] = c;
+                prevp[b] = -(i + 2);
+                if (hpos[b] == -1)
+                    heap_push(&n, b);
+                else
+                    heap_up(b);
+            }
+        }
     }
 }
 
@@ -303,6 +453,9 @@ static void first_steps(int g, int *p1, int *p2)
     int c = g, last = -1, before = -1;
 
     *p1 = *p2 = -1;
+    last = before = -1;
+    if (prevc[c] < 0)
+        return;
     while (prevc[c] >= 0)
     {
         before = last;
@@ -311,6 +464,22 @@ static void first_steps(int g, int *p1, int *p2)
     }
     *p1 = last;
     *p2 = before;
+}
+
+// where a route step points the marine at: a portal's middle, or the far side of
+// a teleporter line
+static void step_point(int p, fixed_t *x, fixed_t *y)
+{
+    if (p >= 0)
+    {
+        *x = ports[p].mx * FRACUNIT;
+        *y = ports[p].my * FRACUNIT;
+    }
+    else
+    {
+        *x = tp[-p - 2].bx * FRACUNIT;
+        *y = tp[-p - 2].by * FRACUNIT;
+    }
 }
 
 // nearest reachable cell of each sector, for the sectors it may want
@@ -338,35 +507,76 @@ static short turn_to(mobj_t *mo, fixed_t x, fixed_t y, int *deg)
 }
 
 // ---------------------------------------------------------------- choosing
+//
+// What it may want: rooms it has not been in, and switches it has not used - a
+// player presses the switches they find. The exit switch only once nothing else
+// is left. A goal is a sector number, or SW_BASE + a switch index.
 
-// Rank the rooms it may want; fill opt[] with the best and, if it is in doubt,
-// the runner-up. Returns how many options it is torn between (0: nothing left).
-static int choose(int here)
+static int goal_cell(int goal)
 {
-    int s, c, b1 = -1, b2 = -1, d1 = INT_MAX, d2 = INT_MAX, pass;
+    return goal >= SW_BASE ? sw[goal - SW_BASE].cell : best_cell_of(goal);
+}
 
-    for (pass = 0; pass < 2 && b1 < 0; pass++)          // ceded rooms only as a last resort
-        for (s = 0; s < numsectors && s < NAV_MAXSEC; s++)
-        {
-            int d;
+static int goal_done(int goal)
+{
+    return goal >= SW_BASE ? nb.pressed[goal - SW_BASE] : nb.visited[goal];
+}
 
-            if (nb.visited[s] || (!pass && nb.ceded[s]))
-                continue;
-            c = best_cell_of(s);
-            if (c < 0)
-                continue;
-            d = dist[c];
-            if (d < d1)
-            {
-                d2 = d1; b2 = b1;
-                d1 = d; b1 = s;
-            }
-            else if (d < d2)
-            {
-                d2 = d;
-                b2 = s;
-            }
-        }
+static int is_exit(int i)
+{
+    return sw[i].special == 11 || sw[i].special == 51;
+}
+
+// Switches that can be used again (Doom's "SR" types): a door it opens closes
+// again a few seconds later.
+static int is_repeatable(int i)
+{
+    switch (sw[i].special)
+    {
+        case 42: case 43: case 45: case 60: case 61: case 62: case 63: case 64:
+        case 65: case 66: case 67: case 68: case 69: case 70: case 99: case 114:
+        case 115: case 116: case 123: case 132: case 134: case 136: case 138: case 139:
+            return 1;
+    }
+    return 0;
+}
+
+static int is_lift_switch(int i)
+{
+    int t = sw[i].tag, s;
+    for (s = 0; s < numsectors && s < NAV_MAXSEC; s++)
+        if (liftlow[s] != INT_MIN && sectors[s].tag == t)
+            return 1;
+    return 0;
+}
+
+// Rank the goals; fill opt[] with the best and, if it is in doubt, the
+// runner-up. Returns how many options it is torn between (0: nothing left).
+static int choose(void)
+{
+    int s, b1 = -1, b2 = -1, d1 = INT_MAX, d2 = INT_MAX, pass;
+
+#define CONSIDER(goal, cell)                                                        \
+    do {                                                                            \
+        int d_ = (cell) >= 0 ? dist[cell] : INT_MAX;                                \
+        if (d_ == INT_MAX) break;                                                   \
+        if (d_ < d1) { d2 = d1; b2 = b1; d1 = d_; b1 = (goal); }                    \
+        else if (d_ < d2) { d2 = d_; b2 = (goal); }                                 \
+    } while (0)
+
+    for (pass = 0; pass < 3 && b1 < 0; pass++)
+    {
+        // pass 0: its own rooms and switches; 1: also the ones it left to its
+        // other self; 2: the exit
+        for (s = 0; s < numsectors && s < NAV_MAXSEC && pass < 2; s++)
+            if (!nb.visited[s] && (pass || !nb.ceded[s]))
+                CONSIDER(s, best_cell_of(s));
+        for (s = 0; s < nsw; s++)
+            if (!nb.pressed[s] && !is_lift_switch(s) && (pass == 2) == is_exit(s)
+                && (pass || !nb.sw_ceded[s]))
+                CONSIDER(SW_BASE + s, sw[s].cell);
+    }
+#undef CONSIDER
     if (b1 < 0)
         return 0;
     nb.opt[0] = b1;
@@ -376,17 +586,22 @@ static int choose(int here)
     if (b2 >= 0 && d2 <= d1 + d1 / 4 + 96)
     {
         int p1a, p1b, p2a, p2b;
-        first_steps(best_cell_of(b1), &p1a, &p1b);
-        first_steps(best_cell_of(b2), &p2a, &p2b);
+        first_steps(goal_cell(b1), &p1a, &p1b);
+        first_steps(goal_cell(b2), &p2a, &p2b);
         if (p1a != p2a)
         {
             nb.opt[1] = b2;
             nb.nopt = 2;
         }
     }
-    (void) here;
     return nb.nopt;
 }
+
+static int navdebug = -1;
+#define NAVLOG(...) do { if (navdebug < 0) navdebug = getenv("MV_NAVDEBUG") != NULL;              \
+                         if (navdebug) { char b_[256]; int n_ = snprintf(b_, 64, "[%d] ", (int) getpid()); \
+                             n_ += snprintf(b_ + n_, sizeof(b_) - n_, __VA_ARGS__);             \
+                             if (write(2, b_, n_ < (int) sizeof(b_) ? n_ : (int) sizeof(b_) - 1) < 0) {} } } while (0)
 
 void Nav_Take(int option, int k)
 {
@@ -395,11 +610,18 @@ void Nav_Take(int option, int k)
     if (option >= nb.nopt)
         option = 0;
     nb.goal = nb.opt[option];
+    NAVLOG("tic %d goal %d (option %d of %d)\n", leveltime, nb.goal, option, k);
     if (k > 1)
     {
         for (i = 0; i < nb.nopt; i++)
             if (i != option)
-                nb.ceded[nb.opt[i]] = 1;    // that one is my other self's
+            {
+                // that one is my other self's
+                if (nb.opt[i] >= SW_BASE)
+                    nb.sw_ceded[nb.opt[i] - SW_BASE] = 1;
+                else
+                    nb.ceded[nb.opt[i]] = 1;
+            }
         if (nb.depth < 32)
             nb.lineage |= (uint32_t) option << nb.depth;
         nb.depth++;
@@ -408,17 +630,34 @@ void Nav_Take(int option, int k)
     nb.nopt = 0;
     nb.best_d = INT_MAX;
     nb.best_t = 0;
+    nb.using = 0;
+    nb.wait_t = 0;
+}
+
+static void give_up(void)
+{
+    NAVLOG("tic %d GIVE UP goal %d at %d,%d\n", leveltime, nb.goal,
+           players[0].mo->x >> FRACBITS, players[0].mo->y >> FRACBITS);
+    if (nb.goal >= SW_BASE && is_exit(nb.goal - SW_BASE))
+        nb.exit_tries++;            // the exit is never given up: try again, from elsewhere
+    else if (nb.goal >= SW_BASE)
+        nb.pressed[nb.goal - SW_BASE] = 1;
+    else if (nb.goal >= 0)
+        nb.visited[nb.goal] = 1;
+    nb.goal = -1;
 }
 
 // ---------------------------------------------------------------- one tic
 
-int Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k)
+static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
 {
     mobj_t *mo = players[0].mo;
-    int here, deg, p1, p2;
+    int here, deg, p1, p2, g;
 
     memset(cmd, 0, sizeof(*cmd));
     *k = 0;
+    if (gamestate != GS_LEVEL)
+        return NAVEV_EXIT;
     if (players[0].health <= 0)
         return NAVEV_DEAD;
 
@@ -426,16 +665,34 @@ int Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k)
     if (cells[here].sector >= 0 && cells[here].sector < NAV_MAXSEC)
         nb.visited[cells[here].sector] = 1;
 
+    // A fight that changes nothing for eight seconds - a monster seen through a
+    // window, out of reach - is abandoned: monsters are ignored for a while.
+    if (nb.calm_t > 0)
+    {
+        nb.calm_t--;
+        target = NULL;
+    }
     if (target)
     {
+        if (target->health != nb.fight_hp)
+        {
+            nb.fight_hp = target->health;
+            nb.fight_t = 0;
+        }
+        else if (++nb.fight_t > 280)
+        {
+            nb.fight_t = 0;
+            nb.calm_t = 350;
+        }
         cmd->angleturn = turn_to(mo, target->x, target->y, &deg);
         if (deg < 4)
             cmd->buttons |= BT_ATTACK;
         nb.best_t = 0;          // fighting is not being stuck
         return NAVEV_NONE;
     }
+    nb.fight_t = 0;
 
-    if (nb.goal >= 0 && nb.visited[nb.goal])
+    if (nb.goal >= 0 && goal_done(nb.goal))
     {
         nb.goal = -1;
         return NAVEV_JOIN;          // a checkpoint: equivalent worlds may merge here
@@ -446,12 +703,16 @@ int Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k)
     if (nb.doubt > 0)
     {
         // hesitate: look toward one option, then the other
-        int which = nb.doubt > DOUBT_TICS / 2 ? 0 : 1, c = best_cell_of(nb.opt[which]);
-        if (c >= 0)
+        int which = nb.doubt > DOUBT_TICS / 2 ? 0 : 1, c = goal_cell(nb.opt[which]);
+        if (c >= 0 && c != here)
         {
+            fixed_t x, y;
             first_steps(c, &p1, &p2);
-            if (p1 >= 0)
-                cmd->angleturn = turn_to(mo, ports[p1].mx * FRACUNIT, ports[p1].my * FRACUNIT, &deg);
+            if (p1 != -1)
+            {
+                step_point(p1, &x, &y);
+                cmd->angleturn = turn_to(mo, x, y, &deg);
+            }
         }
         if (--nb.doubt == 0)
         {
@@ -463,13 +724,43 @@ int Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k)
 
     if (nb.goal < 0)
     {
-        int n = choose(here);
-        if (n == 0)
-            return NAVEV_NONE;      // nothing left it can reach
-        if (n == 1)
+        int n = choose();
+        if (n == 0 && leveltime - nb.repress_t > 350)
         {
-            Nav_Take(0, 1);
+            // Nothing left it can reach. The repeatable switches it already used
+            // are worth another press: a door they open may have closed since.
+            int j, any = 0;
+            for (j = 0; j < nsw; j++)
+                if (nb.pressed[j] && is_repeatable(j) && !is_lift_switch(j))
+                {
+                    nb.pressed[j] = 0;
+                    any = 1;
+                }
+            nb.repress_t = leveltime;
+            if (any)
+                n = choose();
         }
+        if (n == 0)
+        {
+            if ((leveltime & 1023) == 0)
+            {
+                int j;
+                NAVLOG("tic %d IDLE at %d,%d cell %d\n", leveltime, mo->x >> FRACBITS, mo->y >> FRACBITS, here);
+                for (j = 0; j < nsw; j++)
+                    NAVLOG("   sw %d pressed %d ceded %d dist %d\n", j, nb.pressed[j], nb.sw_ceded[j],
+                           sw[j].cell >= 0 ? dist[sw[j].cell] : -1);
+                for (j = 0; j < ntp; j++)
+                    NAVLOG("   tp %d cell %d dist %d\n", j, tp[j].cell, dist[tp[j].cell]);
+                for (j = 0; j < numsectors; j++)
+                    if (sectors[j].floorheight != spawnfloor[j] || sectors[j].ceilingheight != spawnceil[j])
+                        NAVLOG("   sector %d moved: floor %d->%d ceil %d->%d\n", j, spawnfloor[j] >> FRACBITS,
+                               sectors[j].floorheight >> FRACBITS, spawnceil[j] >> FRACBITS,
+                               sectors[j].ceilingheight >> FRACBITS);
+            }
+            return NAVEV_NONE;      // nothing left it can reach
+        }
+        if (n == 1)
+            Nav_Take(0, 1);
         else
         {
             nb.doubt = DOUBT_TICS;
@@ -477,34 +768,90 @@ int Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k)
         }
     }
 
+    g = goal_cell(nb.goal);
+    if (g < 0 || dist[g] == INT_MAX)    // unreachable now (a door shut, a floor rose)
     {
-        int g = best_cell_of(nb.goal);
-        port_t *q;
-        fixed_t tx, ty;
+        give_up();
+        return NAVEV_NONE;
+    }
 
-        if (g < 0)                  // unreachable now (a door shut, a floor rose)
+    // a switch, and it is there: face it and press Use until it has been pressed
+    if (nb.goal >= SW_BASE)
+    {
+        int i = nb.goal - SW_BASE;
+        fixed_t sx = sw[i].x * FRACUNIT, sy = sw[i].y * FRACUNIT;
+        fixed_t dd = P_AproxDistance(sx - mo->x, sy - mo->y);
+
+        // Near it, it walks to a spot 40 units in front of the switch, not into
+        // the switch's own cell (which may be too thin for it), and presses only
+        // from the front: Doom will not use a switch from behind, and a console
+        // often has a different switch on each face.
+        if (here == g || dd < 128 * FRACUNIT)
         {
-            nb.visited[nb.goal] = 1;
-            nb.goal = -1;
+            line_t *ln = &lines[sw[i].line];
+            fixed_t nx = ln->dy, ny = -ln->dx, nl = P_AproxDistance(nx, ny);
+            fixed_t stand = (nb.exit_tries & 1 ? 28 : 40) * FRACUNIT;
+            fixed_t fx = sx + FixedMul(FixedDiv(nx, nl), stand);
+            fixed_t fy = sy + FixedMul(FixedDiv(ny, nl), stand);
+            int front = P_PointOnLineSide(mo->x, mo->y, ln) == 0;
+
+            if (!front || dd > 60 * FRACUNIT)
+            {
+                if (!front)
+                {
+                    // behind it: first round the nearer end of the switch line
+                    fixed_t ex = ln->v1->x, ey = ln->v1->y, ox = -ln->dx, oy = -ln->dy, ol;
+                    if (P_AproxDistance(ln->v2->x - mo->x, ln->v2->y - mo->y)
+                        < P_AproxDistance(ex - mo->x, ey - mo->y))
+                    {
+                        ex = ln->v2->x; ey = ln->v2->y; ox = ln->dx; oy = ln->dy;
+                    }
+                    ol = P_AproxDistance(ox, oy);
+                    fx = ex + FixedMul(FixedDiv(ox, ol), 40 * FRACUNIT)
+                            + FixedMul(FixedDiv(nx, nl), 40 * FRACUNIT);
+                    fy = ey + FixedMul(FixedDiv(oy, ol), 40 * FRACUNIT)
+                            + FixedMul(FixedDiv(ny, nl), 40 * FRACUNIT);
+                }
+                cmd->angleturn = turn_to(mo, fx, fy, &deg);
+                cmd->forwardmove = deg < 30 ? 0x19 : deg < 60 ? 0x10 : 0;
+                if (P_AproxDistance(fx - mo->x, fy - mo->y) > 12 * FRACUNIT)
+                {
+                    if (++nb.using > 175)      // five seconds and it cannot get there
+                    {
+                        give_up();
+                        return NAVEV_NONE;
+                    }
+                    return NAVEV_NONE;
+                }
+            }
+            cmd->angleturn = turn_to(mo, sx, sy, &deg);
+            if (dd < 60 * FRACUNIT && deg < 15 && (leveltime & 3) == 0)
+                cmd->buttons |= BT_USE;
+            // pressed: the line changed (a once-only switch loses its special)
+            // - or seven seconds of trying got nothing
+            if (lines[sw[i].line].special != sw[i].special || ++nb.using > 245)
+            {
+                nb.pressed[i] = 1;
+                nb.goal = -1;
+                return NAVEV_JOIN;
+            }
             return NAVEV_NONE;
         }
+    }
+
+    {
+        fixed_t tx, ty;
+        port_t *q;
+        int nextc;
+
         first_steps(g, &p1, &p2);
-        if (p1 < 0)
+        if (p1 == -1)
             return NAVEV_NONE;
-        q = &ports[p1];
-        tx = q->mx * FRACUNIT;
-        ty = q->my * FRACUNIT;
-        // look one portal ahead once the next one is close: smoother corners
-        if (p2 >= 0 && P_AproxDistance(tx - mo->x, ty - mo->y) < 48 * FRACUNIT)
-        {
-            tx = ports[p2].mx * FRACUNIT;
-            ty = ports[p2].my * FRACUNIT;
-        }
-        cmd->angleturn = turn_to(mo, tx, ty, &deg);
+        step_point(p1, &tx, &ty);
 
         // Progress, not motion: if it has not got closer to its goal for a while
         // (orbiting a ledge, pushing a door that will not open), it gives that
-        // room up.
+        // goal up.
         if (dist[g] < nb.best_d - 16)
         {
             nb.best_d = dist[g];
@@ -512,10 +859,77 @@ int Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k)
         }
         else if (++nb.best_t >= STUCK_TICS * 2)
         {
-            nb.visited[nb.goal] = 1;
-            nb.goal = -1;
+            if (p1 >= 0)
+            {
+                port_t *z = &ports[p1];
+                NAVLOG("   step portal %d line %d cells %d(sec %d f %d c %d) -> %d(sec %d f %d c %d) here %d mo z %d\n",
+                       p1, z->line, z->a, cells[z->a].sector, sectors[cells[z->a].sector].floorheight >> FRACBITS,
+                       sectors[cells[z->a].sector].ceilingheight >> FRACBITS, z->b, cells[z->b].sector,
+                       sectors[cells[z->b].sector].floorheight >> FRACBITS,
+                       sectors[cells[z->b].sector].ceilingheight >> FRACBITS, here, mo->floorz >> FRACBITS);
+            }
+            else
+                NAVLOG("   step teleporter %d\n", p1);
+            give_up();
             return NAVEV_NONE;
         }
+
+        if (p1 <= -2)               // a teleporter: walk straight through its line
+        {
+            cmd->angleturn = turn_to(mo, tx, ty, &deg);
+            cmd->forwardmove = deg < 30 ? 0x32 : deg < 60 ? 0x19 : 0;
+            return NAVEV_NONE;
+        }
+        q = &ports[p1];
+        nextc = q->a == here ? q->b : q->a;
+
+        // A lift between here and there that is not where it is needed yet: call
+        // it (its face is a switch, or a switch nearby shares its tag), then wait.
+        if (!passable_ex(here, nextc, q, 0))
+        {
+            int sa = cells[here].sector, sb = cells[nextc].sector, i;
+            int lift = (sb < NAV_MAXSEC && liftlow[sb] != INT_MIN) ? sb
+                     : (sa < NAV_MAXSEC && liftlow[sa] != INT_MIN) ? sa : -1;
+
+            if (lift >= 0)
+            {
+                fixed_t ux = q->mx * FRACUNIT, uy = q->my * FRACUNIT, best = 96 * FRACUNIT;
+                int call = 0;
+
+                // the nearest switch that calls this lift, within reach (often its
+                // own face, which is the very line between here and the lift)
+                for (i = 0; i < nsw; i++)
+                    if (sw[i].tag == sectors[lift].tag)
+                    {
+                        fixed_t d = P_AproxDistance(sw[i].x * FRACUNIT - mo->x, sw[i].y * FRACUNIT - mo->y);
+                        if (d < best)
+                        {
+                            best = d;
+                            ux = sw[i].x * FRACUNIT;
+                            uy = sw[i].y * FRACUNIT;
+                            call = 1;
+                        }
+                    }
+                if (call && best > 48 * FRACUNIT && lift == sb)
+                    cmd->forwardmove = 0x10;   // step up to it
+                cmd->angleturn = turn_to(mo, ux, uy, &deg);
+                if (call && lift == sb && best < 62 * FRACUNIT && (leveltime & 7) == 0)
+                    cmd->buttons |= BT_USE;
+                nb.best_t = 0;
+                if (++nb.wait_t > 350)          // ten seconds: it is not coming
+                {
+                    nb.wait_t = 0;
+                    give_up();
+                }
+                return NAVEV_NONE;
+            }
+        }
+        nb.wait_t = 0;
+
+        // look one step ahead once the next is close: smoother corners
+        if (p2 != -1 && P_AproxDistance(tx - mo->x, ty - mo->y) < 48 * FRACUNIT)
+            step_point(p2, &tx, &ty);
+        cmd->angleturn = turn_to(mo, tx, ty, &deg);
 
         // A closed door ahead - up to three steps along the route, because doors
         // sit in recesses narrower than the marine (a door frame is often 16
@@ -537,17 +951,24 @@ int Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k)
             }
             for (i = ns - 1; i >= 0; i--)       // nearest step first
             {
-                port_t *d = &ports[steps[i]];
-                int dc = cells[d->a].sector == cells[d->b].sector ? -1
-                       : (closed_door(cells[d->a].sector) ? d->a : closed_door(cells[d->b].sector) ? d->b : -1);
-                fixed_t dd = P_AproxDistance(d->mx * FRACUNIT - mo->x, d->my * FRACUNIT - mo->y);
+                port_t *d;
+                int dc;
+                fixed_t dd;
 
+                if (steps[i] < 0)
+                    break;                      // a teleporter: no door before it
+                d = &ports[steps[i]];
+                dc = cells[d->a].sector == cells[d->b].sector ? -1
+                   : (closed_door(cells[d->a].sector) ? d->a : closed_door(cells[d->b].sector) ? d->b : -1);
+                dd = P_AproxDistance(d->mx * FRACUNIT - mo->x, d->my * FRACUNIT - mo->y);
                 if (d->line >= 0 && dc >= 0 && dd < 112 * FRACUNIT)
                 {
                     cmd->angleturn = turn_to(mo, d->mx * FRACUNIT, d->my * FRACUNIT, &deg);
                     if (dd > 36 * FRACUNIT && deg < 20)
                         cmd->forwardmove = 0x10;
-                    if (dd < 62 * FRACUNIT && (leveltime & 3) == 0)
+                    // only when the door is at rest: using a door that is already
+                    // moving makes Doom close it again
+                    if (dd < 62 * FRACUNIT && (leveltime & 3) == 0 && !sectors[cells[dc].sector].specialdata)
                         cmd->buttons |= BT_USE;
                     return NAVEV_NONE;
                 }
@@ -576,7 +997,7 @@ int Nav_Inherit(const uint8_t *visited)
             nb.visited[s] = 1;
             n++;
         }
-    if (nb.goal >= 0 && nb.visited[nb.goal])
+    if (nb.goal >= 0 && nb.goal < SW_BASE && nb.visited[nb.goal])
         nb.goal = -1;       // it now remembers that room: choose again
     return n;
 }
@@ -602,4 +1023,25 @@ uint32_t Nav_Hash(uint32_t h)
         h *= 16777619U;
     }
     return h;
+}
+
+// Walls are in the navmesh; trees, pillars and barrels are not. When it is trying
+// to walk and has not moved, it sidesteps - to one side for a second, then the
+// other - until it slides past whatever is in the way.
+int Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k)
+{
+    int ev = think_inner(cmd, target, k);
+    mobj_t *mo = players[0].mo;
+
+    if (ev != NAVEV_NONE || !mo || gamestate != GS_LEVEL)
+        return ev;
+    if (cmd->forwardmove > 0 && P_AproxDistance(mo->x - nb.lastx, mo->y - nb.lasty) < FRACUNIT)
+        nb.blocked_t++;
+    else if (nb.blocked_t > 0)
+        nb.blocked_t--;
+    if (nb.blocked_t > 6)
+        cmd->sidemove = ((nb.blocked_t / 35) & 1) ? -0x28 : 0x28;
+    nb.lastx = mo->x;
+    nb.lasty = mo->y;
+    return ev;
 }

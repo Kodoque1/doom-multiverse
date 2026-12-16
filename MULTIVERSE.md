@@ -143,30 +143,70 @@ map is otherwise unmodified.
 
 The bot (`src/doom/mv_nav.c`) decides passability at run time from the sectors'
 current floors and ceilings, with Doom's own limits (24-unit steps, 56 units of
-headroom). It finds routes with Dijkstra over the cells, opens doors, fights what
-it sees, and heads for the nearest room it has not seen.
+headroom). It finds routes with Dijkstra over the cells and fights what it sees.
+It plays the level the way a player does:
 
-- **Doubt forks it.** When the two best rooms are about as near as each other but
+- **Doors:** it walks up to a door and presses Use, but only when the door is at
+  rest. Using a door that is already moving makes Doom close it again.
+- **Lifts:** it calls them (the lift's own face, or a switch with its tag) and
+  waits. The planner assumes a lift can be brought to whichever height it needs.
+- **Teleporters:** they are edges of their own in the graph, from the line to the
+  destination.
+- **Switches:** it presses the ones it finds, from the front, and counts one as
+  pressed only when the line actually changed. Repeatable switches become fair
+  game again once nothing else is left: a door they open closes after a few
+  seconds.
+- **The exit:** it goes for the exit switch only once nothing else is reachable,
+  and never gives it up for good.
+
+Goals are rooms it has not seen and switches it has not pressed.
+
+- **Doubt forks it.** When the two best goals are about as near as each other but
   lie in different directions, the bot hesitates for 24 tics (it looks one way,
   then the other), and then the universe forks, one timeline per choice.
 - **It knows it diverged.** Each copy remembers which way it went and leaves the
-  other room to its other self. Its memory is part of its process, so `fork()`
+  other goal to its other self. Its memory is part of its process, so `fork()`
   copies the brain with the world. It is also part of the equivalence: two
   timelines merge only if the bots remember the same things.
 - **Collapse merges brains.** The bot's memory is a static of the program, at the
   same address in every timeline. The ancestor reads every sibling's memory and
   the survivor inherits it: it remembers rooms it never walked through.
 
-Measured at skill 3, with at most 32 timelines (`-mvmax 32`) and a collapse at tic
-2400: 31 forks out of 61 doubts (once the budget is full, doubts are settled
-alone). 32 universes collapse into one with 589 memory reads, and the survivor
-inherits the memory of 9 rooms. Deterministic. The merge audit passes; no merge
-happens, as expected on a real level.
+Three things the real level taught it, each found by a timeline that got stuck:
 
-Not yet handled: lifts, switches and teleporters, which guard about half the
-level. 123 of 211 sectors are reachable without them, and every timeline has seen
-them all by tic ~2500. So every timeline also killed the same 8 monsters, and the
-collapse inherits rooms but no kills.
+- **Cracks:** the exit room is cut off from the rest of the level by a gap 8 units
+  wide and 384 deep. A 32-unit marine steps over it. To a planner going by cell
+  floors, though, it is a pit with no way out. So a cell narrower than a marine
+  whose floor is below all its neighbours' is planned at the height of its banks,
+  and a marine standing over one is placed on the rim.
+- **Decorations:** trees and pillars are solid but not in the navmesh. When the
+  marine tries to walk and does not move, it sidesteps.
+- **Door toggling,** described above.
+
+Measured at skill 3, with at most 32 timelines (`-mvmax 32`):
+
+| run | timelines | finished the level | died | first exit |
+|---|---|---|---|---|
+| one marine, never forking | 1 | 1 | 0 | tic 7394 |
+| tree | 75 | 62 | 13 | tic 8061 |
+| tree, collapse at tic 4000 | 78 | 34 | 13 | tic 6753 |
+
+The tree alone is slower to the first exit than the lone marine: every doubt costs
+a hesitation, and each timeline leaves half its options to its siblings. The
+collapse turns that around. 32 universes become one, with 589 memory reads; the
+survivor inherits 16 rooms it had never been in and skips them, and the first
+timeline out reaches the exit 641 tics (18 seconds) before the lone marine. No
+timeline is left stuck in any of the three runs. Deterministic. The merge audit
+passes; no merge happens, as expected on a real level.
+
+```sh
+python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
+build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 \
+    -nosound -nomusic -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout run
+```
+
+`MV_NAVDEBUG=1` logs each timeline's goals, give-ups and, when it has nothing left
+to do, what it can and cannot reach.
 
 ## Viewer
 
@@ -196,7 +236,7 @@ Doom 2 IWAD works.
 - `src/doom/mv.c`: the multiverse mode (trunk, fork, per-tic records, collapse readout)
 - `src/doom/d_main.c`: three lines that enter it after `G_InitNew`
 - `src/doom/mv_tree.c`: the waypoint bot, the exact equivalence, the lockstep fork/merge/collapse runner
-- `src/doom/mv_nav.c`: the real-map bot (navmesh, doors, doubt, memory)
+- `src/doom/mv_nav.c`: the real-map bot (navmesh, doors, lifts, switches, teleporters, exit, doubt, memory)
 - `tools/navmesh.py`: an existing map's navmesh, from GL nodes
 - `tools/mkmap.py`: rooms, things and the bot's route into a vanilla map
 - `tools/plot_trails.py`, `tools/plot_tree.py`: draw a run

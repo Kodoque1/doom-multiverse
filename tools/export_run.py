@@ -11,7 +11,7 @@ Output:
                (real-map runs only: the viewer reveals lines as timelines see rooms)
   timelines[].know: [sector, tic, ...] when this timeline first knew each room
   timelines: one per slot, in lane order (each child placed right after its parent):
-     id, parent, born (tic), endTic, end ("end" | "merge" | "death" | "collapse"), into
+     id, parent, born (tic), endTic, end ("end" | "merge" | "death" | "exit" | "collapse"), into
   collapse: null, or {tic, into, kills: [x, y, ...] monsters the collapse killed,
             had: [x, y, ...] monsters already dead in the survivor}
      track: [x0, y0, x1, y1, ...] one point per tic from `born`
@@ -87,7 +87,7 @@ def main():
         if kind == "fork":
             born[o] = t + 1         # a child's first logged tic is the one after the fork
             parent[o] = s
-        elif kind in ("merge", "death", "end"):
+        elif kind in ("merge", "death", "exit", "end"):
             end[s] = (t, kind, o)
 
     # lane order: depth-first, each child right after its parent

@@ -7,7 +7,7 @@
 #define NAV_MAXOPT 2
 #define NAV_MAXSEC 1024
 
-enum { NAVEV_NONE, NAVEV_DECISION, NAVEV_JOIN, NAVEV_DEAD, NAVEV_DOUBT };
+enum { NAVEV_NONE, NAVEV_DECISION, NAVEV_JOIN, NAVEV_DEAD, NAVEV_DOUBT, NAVEV_EXIT };
 
 int      Nav_Load(void);                      // 1 if the map carries an MVNAV lump
 int      Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k);

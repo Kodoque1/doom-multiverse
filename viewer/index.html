@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oxanium:wght@500;700&family=Inter:wght@400;500&display=swap">
 <style>
-:root{color-scheme:dark;--collapse:#8fb8ff;--bg:#0b0b0d;--panel:#000;--ink:#ece9e4;--mute:#9a958d;--line:#26262a;--wall:#e03a2f;--door:#7d6f36;--tl:#f2f2f2;--fought:#f5b23a;--merge:#3ccf6e;--dead:#ff5a4f}
+:root{color-scheme:dark;--collapse:#8fb8ff;--bg:#0b0b0d;--panel:#000;--ink:#ece9e4;--mute:#9a958d;--line:#26262a;--wall:#e03a2f;--door:#7d6f36;--tl:#f2f2f2;--fought:#f5b23a;--merge:#3ccf6e;--dead:#ff5a4f;--exit:#c48cff}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
 main{max-width:1240px;margin:0 auto;padding:20px 16px 48px}
@@ -62,7 +62,7 @@ header p{margin:0;color:var(--mute);max-width:70ch}
 .fig{border-top:1px solid var(--line);padding-top:8px}
 .fig b{display:block;font-size:34px;line-height:1.1}
 .fig span{color:var(--mute);font-size:14px}
-.fig.m b{color:var(--merge)}.fig.c b{color:var(--collapse)}.fig.f b{color:var(--fought)}
+.fig.m b{color:var(--merge)}.fig.c b{color:var(--collapse)}.fig.f b{color:var(--fought)}.fig.x b{color:var(--exit)}
 </style>
 <div class="ctl">
   <button id="play" aria-label="Play">Play</button>
@@ -79,7 +79,8 @@ header p{margin:0;color:var(--mute);max-width:70ch}
   <div class="fig"><b id="nForks">0</b><span>forks so far</span></div>
   <div class="fig m"><b id="nMerges">0</b><span>merges so far</span></div>
   <div class="fig f"><b id="nFought">0</b><span>alive and have fought</span></div>
-  <div class="fig"><b id="nWithout">32</b><span>alive at the end without merging</span></div>
+  <div class="fig" id="figW"><b id="nWithout">32</b><span>alive at the end without merging</span></div>
+  <div class="fig x" id="figX" hidden><b id="nExit">0</b><span>finished the level</span></div>
   <div class="fig c" id="figC" hidden><b id="nCollapse">0</b><span>monsters killed by the collapse</span></div>
 </div>
 
@@ -112,11 +113,11 @@ header p{margin:0;color:var(--mute);max-width:70ch}
 const RUNS = {
   diamond: {name: "Diamond", note: "Three corridors from one room rejoin through a single teleporter pad. The bot forks into all three. Left and right land on the pad at the same tic in identical worlds and merge. The middle corridor holds an armor bonus, so its world differs and it stays apart."},
   galton: {name: "Galton board", note: "Six layers of rooms. Each room's left exit teleports to one room of the next layer and its right exit to the neighbouring room. Every history that reaches a room has turned left and right the same number of times, so all of them land there at the same tic, as the same world, and merge. 32 paths, 6 worlds."},
-  fd2map01: {name: "Freedoom MAP01", title: "32 timelines explore a real level, then become one", note: "A real level, Freedoom 2's first map, with no hand-made route: the bot finds its way through convex cells cut from the level's own geometry, opens doors, and heads for the nearest room it has not seen. When two rooms are about as near but lie in different directions, it hesitates, looking one way then the other, and the universe forks. Each copy remembers which way it went and leaves the other room to its other self. After 32 timelines the budget is full and later doubts are settled alone. By tic 2400 every timeline has seen all it can reach without lifts, switches and teleporters, and all 32 collapse into one. The automap shows only the rooms a timeline has seen, as Doom's does. Point at one to see its map; the survivor's map is shown by default, and at the collapse it inherits its siblings' memories: rooms it never walked through light up blue."},
+  fd2map01: {name: "Freedoom MAP01", title: "A real level, played to the exit by 78 timelines", note: "Freedoom 2's first map, with no hand-made route: the bot finds its way through convex cells cut from the level's own geometry. It opens doors, calls lifts and waits for them, presses the switches it finds, walks through teleporters, and heads for the nearest room it has not seen. Only when nothing else is left does it go for the exit switch. When two goals are about as near but lie in different directions, it hesitates, looking one way then the other, and the universe forks; each copy remembers which way it went and leaves the other goal to its other self. At tic 4000 the 32 timelines collapse into one, which inherits every room its other selves had seen, then forks again. Violet diamonds: a timeline pressed the exit and finished the level. The first does it at tic 6753; a single marine, never forking, needs until tic 7394. The automap shows only the rooms a timeline has seen, as Doom's does. Point at one to see its map."},
   galton_collapse: {name: "Collapse", title: "17 worlds collapse into one", note: "The run with monsters again, until tic 480. Then every universe collapses into the one that killed most. The process that loaded the level and forked the first timeline is the common ancestor of all of them, so every monster sits at the same address in every universe. It reads each universe's copy in place, with process_vm_readv, the primitive behind whitequark's unfork. Any monster dead somewhere dies in the survivor, by Doom's own rules, where it stands. The survivor had killed 4 of the 6 monsters, the collapse adds the other 2, and one world is left. Unlike a merge, this is a deliberate rewrite of history."},
   galton_danger: {name: "With monsters", note: "The same board, but three rooms hold two zombiemen each. A timeline that fought carries the corpses, the spent bullets and the damage for ever, so it never merges with one that did not fight: history now matters, and 32 paths end as 17 worlds."}
 };
-const C = {collapse:"#8fb8ff", wall:"#e03a2f", door:"#7d6f36", tl:"#f2f2f2", fought:"#f5b23a", merge:"#3ccf6e", dead:"#ff5a4f", grid:"#1b1b1f"};
+const C = {collapse:"#8fb8ff", wall:"#e03a2f", door:"#7d6f36", tl:"#f2f2f2", fought:"#f5b23a", merge:"#3ccf6e", dead:"#ff5a4f", exit:"#c48cff", grid:"#1b1b1f"};
 const $ = id => document.getElementById(id);
 const map = $("map"), tree = $("tree"), scrub = $("scrub");
 const cache = {};
@@ -157,6 +158,7 @@ async function load(name) {
   $("runName").textContent = RUNS[name].name;
   $("runNote").textContent = RUNS[name].note;
   $("nWithout").textContent = run.withoutMerging;
+  $("figW").hidden = !run.timelines.some(L => L.end === "merge");
   scrub.max = run.tics - 1;
   hover = pinned = -1;
   t = reduce ? run.tics - 1 : 0;
@@ -251,6 +253,7 @@ function drawMap() {
     if (L.end === "merge" && t >= L.endTic && t < L.endTic + 24) ring(g, P(...pos(L, L.endTic)), 4 + (t - L.endTic) * 0.9, C.merge, 1 - (t - L.endTic) / 24);
     if (L.parent >= 0 && t >= L.born && t < L.born + 18) ring(g, P(...pos(L, L.born)), 3 + (t - L.born) * 0.7, C.tl, 1 - (t - L.born) / 18);
     if (L.end === "death" && t >= L.endTic) ring(g, P(...pos(L, L.endTic)), 5, C.dead, 1);
+    if (L.end === "exit" && t >= L.endTic) diamond(g, P(...pos(L, L.endTic)), 5, C.exit, 1);
   }
   const K = run.collapse;
   if (K && t >= K.tic) {
@@ -320,6 +323,7 @@ function drawTree() {
         g.strokeStyle = C.collapse; seg(x, Y(L.endTic), X(I.lane), Y(L.endTic) - 18);
         g.fillStyle = C.collapse; g.beginPath(); g.arc(X(I.lane), Y(L.endTic) - 18, pass ? 5 : 3.5, 0, 7); g.fill();
       }
+      if (L.end === "exit" && (!pass || t >= L.endTic)) diamond(g, [x, Y(L.endTic)], pass ? 4.5 : 3.5, C.exit, pass ? 1 : 0.35);
       if (L.end === "death" && (!pass || t >= L.endTic)) { g.globalAlpha = pass ? 1 : 0.3; ring(g, [x, Y(L.endTic)], 4, C.dead, pass ? 1 : 0.3); }
     }
   }
@@ -327,13 +331,22 @@ function drawTree() {
   g.strokeStyle = "#ffffff33"; g.lineWidth = 1; seg(0, Y(t), w, Y(t));
 }
 
+function diamond(g, [x, y], r, col, a) {
+  g.globalAlpha = a; g.fillStyle = col;
+  g.beginPath(); g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath(); g.fill();
+  g.globalAlpha = 1;
+}
+
 function figures() {
-  let a = 0, f = 0, m = 0, fo = 0;
+  let a = 0, f = 0, m = 0, fo = 0, ex = 0, anyExit = false;
   for (const L of run.timelines) {
     if (alive(L, t)) { a++; if (t >= L.fought) fo++; }
     if (L.parent >= 0 && L.born <= t) f++;
     if (L.end === "merge" && L.endTic <= t) m++;
+    if (L.end === "exit") { anyExit = true; if (L.endTic <= t) ex++; }
   }
+  $("figX").hidden = !anyExit;
+  $("nExit").textContent = ex;
   // a fork into k makes k-1 new lines; count fork EVENTS, not children
   const forkTics = new Set(run.timelines.filter(L => L.parent >= 0 && L.born <= t).map(L => L.parent + ":" + L.born));
   $("nAlive").textContent = a;

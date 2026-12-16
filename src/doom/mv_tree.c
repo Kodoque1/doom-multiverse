@@ -161,7 +161,7 @@ static short bot_turn(mobj_t *mo, fixed_t x, fixed_t y, int *aligned_deg)
     return (short) turn;
 }
 
-enum { EV_NONE, EV_DECISION, EV_JOIN, EV_DEAD, EV_DOUBT };
+enum { EV_NONE, EV_DECISION, EV_JOIN, EV_DEAD, EV_DOUBT, EV_EXIT };
 
 // One tic of the bot. Returns what happened at this tic's waypoint, if anything.
 static int bot_think(ticcmd_t *cmd)
@@ -176,7 +176,7 @@ static int bot_think(ticcmd_t *cmd)
 
     if (nav_mode)
     {
-        static const int map_ev[] = {EV_NONE, EV_DECISION, EV_JOIN, EV_DEAD, EV_DOUBT};
+        static const int map_ev[] = {EV_NONE, EV_DECISION, EV_JOIN, EV_DEAD, EV_DOUBT, EV_EXIT};
         return map_ev[Nav_Think(cmd, bot_target(mo), &bot_k)];
     }
 
@@ -403,6 +403,11 @@ static void tl_publish(int me, int event)
 
     s->event = event;
     s->pid = getpid();
+    if (!mo)
+    {
+        s->k = bot_k;
+        return;
+    }
     s->wp = nav_mode ? (mo->subsector ? (int)(mo->subsector->sector - sectors) : -1) : bot_wp;
     s->k = bot_k;
     s->x = mo->x >> FRACBITS;
@@ -481,7 +486,7 @@ static void tl_loop(int me)
 
             case CMD_STEP:
                 event = bot_think(&tree_cmds[0]);
-                if (event != EV_DEAD)
+                if (event != EV_DEAD && event != EV_EXIT)
                 {
                     netcmds = tree_cmds;
                     G_Ticker();
@@ -489,6 +494,8 @@ static void tl_loop(int me)
                 }
                 if (players[0].health <= 0)
                     event = EV_DEAD;
+                if (gamestate != GS_LEVEL)
+                    event = EV_EXIT;    // it pressed the exit: this timeline finished the level
                 tl_publish(me, event);
                 sem_post(&S->done);
                 break;
@@ -610,7 +617,7 @@ void MV_Tree(void)
     static int  live[MV_SLOTS], parent[MV_SLOTS];
     static join_t joins[MV_SLOTS];
     int nslots = 1, njoins = 0, tic, p, i, run = 1400;
-    int forks = 0, merges = 0, deaths = 0, peak = 1, collapse_at = -1, maxlive = 64;
+    int forks = 0, merges = 0, deaths = 0, exits = 0, peak = 1, collapse_at = -1, maxlive = 64;
     static int was_doubting[MV_SLOTS];
     static uint8_t seen[MV_SLOTS][NAV_MAXSEC];   // where each timeline has been (for the viewer)
     FILE *fpos = NULL, *fev = NULL;
@@ -694,6 +701,14 @@ void MV_Tree(void)
 
             switch (sl->event)
             {
+                case EV_EXIT:
+                    exits++;
+                    if (fev) fprintf(fev, "%d,exit,%d,-1,%d\n", tic, s, sl->wp);
+                    live[s] = 0;
+                    sl->cmd = CMD_EXIT;
+                    sem_post(&sl->go);
+                    break;
+
                 case EV_DEAD:
                     deaths++;
                     if (fev) fprintf(fev, "%d,death,%d,-1,%d\n", tic, s, sl->wp);
@@ -807,8 +822,8 @@ void MV_Tree(void)
                 S->s[s].cmd = CMD_EXIT;
                 sem_post(&S->s[s].go);
             }
-        printf("tree: %d tics, %d timelines created, %d forks, %d merges, %d deaths, "
-               "%d alive at the end (peak %d)\n", tic, nslots, forks, merges, deaths, alive, peak);
+        printf("tree: %d tics, %d timelines created, %d forks, %d merges, %d deaths, %d exits, "
+               "%d alive at the end (peak %d)\n", tic, nslots, forks, merges, deaths, exits, alive, peak);
     }
     if (fpos) fclose(fpos);
     if (fev) fclose(fev);
