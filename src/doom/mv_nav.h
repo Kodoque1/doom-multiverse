@@ -18,4 +18,6 @@ uint32_t Nav_Hash(uint32_t h);               // the bot's state, folded into the
 const uint8_t *Nav_Visited(void);            // the rooms it remembers (NAV_MAXSEC flags)
 int      Nav_Inherit(const uint8_t *visited); // add another self's memories; returns how many were new
 
+const void *Nav_Brain(size_t *size);
+
 #endif

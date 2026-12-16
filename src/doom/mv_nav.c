@@ -1045,3 +1045,10 @@ int Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k)
     nb.lasty = mo->y;
     return ev;
 }
+
+// Where the brain lives, for the tracer: the same address in every universe.
+const void *Nav_Brain(size_t *size)
+{
+    *size = sizeof(nb);
+    return &nb;
+}

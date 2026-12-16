@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The multiverse, from underneath</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0b0d;--ink:#ece9e4;--mute:#8d8880;--line:#26262a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Inter,sans-serif}
+body{display:flex;flex-direction:column;min-height:100vh}
+#stage{position:relative;flex:1 1 auto;min-height:52vh}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:pointer}
+#text{flex:0 0 auto;padding:18px 28px 22px;max-width:920px;width:100%;margin:0 auto;min-height:200px}
+#n{color:var(--mute);font-size:13px;letter-spacing:.08em;text-transform:uppercase;font-variant-numeric:tabular-nums}
+h1{font-size:30px;line-height:1.15;margin:4px 0 10px;font-weight:650;letter-spacing:-.01em}
+#body{margin:0;color:#d6d2cb;max-width:70ch}
+#body b{color:var(--ink);font-weight:600}
+code{font:14px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink)}
+nav{display:flex;align-items:center;gap:10px;padding:0 28px 22px;max-width:920px;width:100%;margin:0 auto}
+nav button{font:inherit;color:var(--ink);background:#17171a;border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+nav button:hover{background:#202024}
+nav button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
+#dots{display:flex;gap:6px;flex-wrap:wrap;flex:1}
+#dots button{width:10px;height:10px;padding:0;border-radius:50%;background:#2c2c31;border:0}
+#dots button[aria-current="true"]{background:var(--ink)}
+.hint{color:var(--mute);font-size:13px}
+a{color:#8fb8ff}
+@media (max-width:640px){h1{font-size:23px}#text{padding:14px 18px 16px}nav{padding:0 18px 18px}.hint{display:none}}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" aria-hidden="true"></canvas></div>
+<div id="text" aria-live="polite">
+  <div id="n"></div>
+  <h1 id="title"></h1>
+  <p id="body"></p>
+</div>
+<nav aria-label="Steps">
+  <button id="prev" aria-label="Previous step">←</button>
+  <div id="dots"></div>
+  <button id="next" aria-label="Next step">→</button>
+  <span class="hint">arrow keys · R replays</span>
+</nav>
+<script>
+const DATA = /*DATA*/null;
+const D = DATA.diamond, M = DATA.map01;
+const HOT = M.ver.map((v, i) => v > 1 ? i : -1).filter(i => i >= 0);
+const cv = document.getElementById("c"), g = cv.getContext("2d");
+const C = {bg:"#0b0b0d", ink:"#ece9e4", mute:"#8d8880", faint:"#3a3a40",
+  kind:["#4a4a52", "#2e2e34", "#1f1f23"], write:"#ffffff",
+  U:["#f2f2f2", "#f5b23a", "#8fb8ff"], merge:"#3ccf6e", hot:"#f5b23a"};
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let W = 0, H = 0, step = 0, t0 = performance.now(), fade = 1;
+
+// ------------------------------------------------------------------ helpers
+const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+const lerp = (a, b, x) => a + (b - a) * x;
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+function fit() {
+  const r = devicePixelRatio || 1;
+  W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = Math.round(W * r); cv.height = Math.round(H * r);
+  g.setTransform(r, 0, 0, r, 0, 0);
+}
+// n squares, address order, filling a box: returns {x,y,s,cols,pos(i)}
+function grid(n, x, y, w, h) {
+  let cols = Math.max(1, Math.round(Math.sqrt(n * w / h)));
+  let rows = Math.ceil(n / cols), s = Math.min(w / cols, h / rows);
+  cols = Math.max(1, Math.floor(w / s)); rows = Math.ceil(n / cols); s = Math.min(w / cols, h / rows);
+  const ox = x + (w - cols * s) / 2, oy = y + (h - rows * s) / 2;
+  return {x: ox, y: oy, s, cols, rows, w: cols * s, h: rows * s,
+    pos: i => [ox + (i % cols) * s, oy + Math.floor(i / cols) * s]};
+}
+function cells(G, n, colorOf, gap) {
+  const s = G.s, q = s > 3 ? s - (gap ?? Math.max(0.6, s * 0.14)) : s;
+  for (let i = 0; i < n; i++) {
+    const c = colorOf(i);
+    if (!c) continue;
+    const [x, y] = G.pos(i);
+    g.fillStyle = c; g.fillRect(x, y, q, q);
+  }
+}
+function text(s, x, y, o = {}) {
+  g.font = `${o.weight || 400} ${o.size || 13}px ui-sans-serif,system-ui,-apple-system,"Segoe UI",Inter,sans-serif`;
+  g.fillStyle = o.color || C.mute; g.textAlign = o.align || "left"; g.textBaseline = o.base || "alphabetic";
+  g.globalAlpha *= o.alpha ?? 1; g.fillText(s, x, y); g.globalAlpha = 1;
+}
+function mono(s, x, y, o = {}) {
+  g.font = `${o.size || 13}px ui-monospace,SFMono-Regular,Menlo,monospace`;
+  g.fillStyle = o.color || C.ink; g.textAlign = o.align || "left"; g.textBaseline = o.base || "alphabetic";
+  g.fillText(s, x, y);
+}
+// rings on named pages, each label to the right, level with its page
+function pins(G, labels, color) {
+  const sz = W < 700 ? 11 : 13, gap = sz + 5;
+  const items = PINS.filter(p => labels[p] != null).map(p => {
+    const [x, y] = G.pos(labels[p]);
+    return {p, cx: x + G.s / 2, cy: y + G.s / 2, ly: y + G.s / 2};
+  }).sort((a, b) => a.cy - b.cy);
+  for (let i = 1; i < items.length; i++) items[i].ly = Math.max(items[i].ly, items[i - 1].ly + gap);
+  const lx = G.x + G.w + 12;
+  for (const it of items) {
+    const r = Math.max(4, G.s * 0.9);
+    g.strokeStyle = color || C.ink; g.lineWidth = 1.2;
+    g.beginPath(); g.arc(it.cx, it.cy, r, 0, 7); g.stroke();
+    g.globalAlpha = 0.45; g.beginPath(); g.moveTo(it.cx + r, it.cy); g.lineTo(G.x + G.w + 2, it.ly); g.lineTo(lx - 3, it.ly); g.stroke(); g.globalAlpha = 1;
+    text(NAMES[it.p], lx, it.ly + 4, {color: color || C.ink, size: sz});
+  }
+}
+// where a single grid goes: room on the right for labels, on the left for a legend
+const soloBox = () => W < 700 ? [8, 30, W * 0.58, H - 92] : [W * 0.2, 40, W * 0.48, H - 80];
+function legend(G, rows) {
+  const sz = W < 700 ? 11 : 13;
+  rows.forEach(([col, s], j) => {
+    if (W < 700) {
+      g.fillStyle = col; g.fillRect(G.x + j * 0, G.y + G.h + 10 + j * 16, 9, 9);
+      text(s, G.x + 14, G.y + G.h + 18 + j * 16, {size: sz});
+    } else {
+      g.fillStyle = col; g.fillRect(G.x - 30, G.y + 2 + j * 22, 10, 10);
+      text(s, G.x - 36, G.y + 11 + j * 22, {align: "right", size: sz});
+    }
+  });
+}
+// a physical-memory bar: frames used, against what copying would cost
+function membar(x, y, w, used, naive, unit, label) {
+  const sc = w / naive;
+  g.strokeStyle = C.faint; g.lineWidth = 1; g.strokeRect(x + .5, y + .5, naive * sc - 1, 14);
+  g.fillStyle = C.ink; g.fillRect(x, y, used * sc, 15);
+  text(label, x, y - 8, {color: C.mute});
+  text(Math.round(used).toLocaleString("en") + " pages", x + used * sc + 8, y + 12, {color: C.ink});
+}
+const fmtTic = t => "tic " + Math.round(t);
+
+// symbols, named for people
+const NAMES = {marine: "the marine", prndindex: "random index", leveltime: "the clock",
+  sectors: "the level's sectors", brain: "the bot's memory"};
+const PINS = ["marine", "sectors", "brain", "prndindex", "leveltime"];
+
+// ------------------------------------------------------------------ scenes
+// each: title, body (HTML), dur (s, for its playback), draw(time in s)
+const privFirst = [0, 1, 2].map(s => {
+  const m = new Map();
+  for (const [gi, t] of D.private[s]) m.set(gi, t);
+  return m;
+});
+const writesAt = t => D.writes[clamp(Math.floor(t), 0, D.writes.length - 1)] || [];
+const everWritten = new Set(D.writes.flat());
+
+const narrow = () => W < 700;
+const uname = k => narrow() ? "u" + k : "universe " + k;
+function universeGrids(n, progress) {
+  // one grid that becomes n side by side
+  const pad = narrow() ? 10 : 24, top = 46, gw = (W - pad * 2 - (n - 1) * 18) / n, gh = H - top - 70 - (narrow() ? 14 : 0);
+  const full = grid(D.n, pad + (W - pad * 2) * 0.18, top, (W - pad * 2) * 0.64, gh);
+  const out = [];
+  for (let k = 0; k < n; k++) {
+    const target = grid(D.n, pad + k * (gw + 18), top, gw, gh);
+    const p = k === 0 ? progress : progress;
+    out.push(k === 0 && n === 1 ? full : lerpGrid(full, target, ease(p)));
+  }
+  return out;
+}
+function lerpGrid(A, B, x) {
+  const s = lerp(A.s, B.s, x), cols = x < 0.5 ? A.cols : B.cols;
+  const ox = lerp(A.x, B.x, x), oy = lerp(A.y, B.y, x);
+  return {x: ox, y: oy, s, cols, w: cols * s, h: Math.ceil(D.n / cols) * s,
+    pos: i => [ox + (i % cols) * s, oy + Math.floor(i / cols) * s]};
+}
+
+const scenes = [
+{
+  title: "The multiverse, from underneath",
+  body: "Thirty-two copies of Doom run as one game, forking at every doubt and merging back when their worlds become identical. This is what the kernel does meanwhile, recorded from real runs: page faults, physical memory frames, system calls. <b>→</b> to step through.",
+  dur: 4,
+  draw(t) {
+    const n = 32, cols = 8, gw = Math.min(W / (cols + 2), 110), gh = gw * 0.62;
+    const ox = (W - cols * gw) / 2, oy = (H - 4 * gh) / 2 + 4;
+    for (let k = 0; k < n; k++) {
+      const a = ease(clamp(t * 1.6 - k * 0.035, 0, 1));
+      if (!a) continue;
+      const x = lerp(W / 2 - gw / 2, ox + (k % cols) * gw, a), y = lerp(H / 2 - gh / 2, oy + Math.floor(k / cols) * gh, a);
+      const G = grid(M.n, x + 6, y + 6, gw - 12, gh - 12);
+      g.globalAlpha = 0.35 + 0.65 * a;
+      g.fillStyle = C.kind[1]; g.fillRect(G.x, G.y, G.w, G.h);
+      // the few pages where this universe differs from the others
+      for (const i of HOT) { const [hx, hy] = G.pos(i); g.fillStyle = C.U[1]; g.fillRect(hx, hy, G.s, G.s); }
+      g.globalAlpha = 1;
+    }
+  }
+},
+{
+  title: "A universe is 3,908 pages",
+  body: "One Doom, running headless, can write to 3,908 pages of memory: 15 MB in all. Each square here is one 4 KB page, in address order: the program's own variables at the top, then the heap the level is loaded into, then the libraries. <b>Everything that makes this world this world</b> is in there: the marine, the level, the random-number index, the clock, the bot's memory.",
+  dur: 2.5,
+  draw(t) {
+    const G = grid(D.n, ...soloBox());
+    const k = Math.floor(ease(clamp(t / 1.6, 0, 1)) * D.n);
+    cells(G, k, i => C.kind[D.kind[i]]);
+    if (t > 1.4) {
+      g.globalAlpha = ease((t - 1.4) / 0.6);
+      pins(G, D.labels);
+      legend(G, [[C.kind[0], "program variables"], [C.kind[1], "heap: the level"], [C.kind[2], "libraries"]]);
+      g.globalAlpha = 1;
+    }
+  }
+},
+{
+  title: "A tic writes 13 of them",
+  body: "Thirty-five times a second Doom runs one tic. Hashing every page after each tic shows which ones changed: <b>about 13</b>, the same 25 pages over and over. (On the real level, with monsters, it is 44.) A world is large, but what changes in it is tiny.",
+  dur: 400 / 35, loop: true,
+  draw(t) {
+    const G = grid(D.n, ...soloBox()), tic = (t * 35) % 400;
+    cells(G, D.n, i => everWritten.has(i) ? "#4c4c55" : C.kind[D.kind[i]]);
+    // pages written in the last few tics glow and fade
+    for (let a = 0; a < 6; a++) {
+      const tt = Math.floor(tic) - a;
+      if (tt < 1) continue;
+      g.globalAlpha = 1 - a / 6;
+      for (const i of writesAt(tt)) { const [x, y] = G.pos(i); g.fillStyle = C.write; g.fillRect(x - 1, y - 1, G.s + 1, G.s + 1); }
+    }
+    g.globalAlpha = 1;
+    pins(G, D.labels, C.mute);
+    mono(fmtTic(tic), G.x, G.y + G.h + 22, {color: C.mute});
+    mono(writesAt(tic).length + " pages written", G.x + G.w, G.y + G.h + 22, {align: "right"});
+  }
+},
+{
+  title: "fork(): a twin for free",
+  body: "<code>fork(2)</code> gives a process an identical twin. It copies no page: both processes point at the same physical memory, now marked read-only. Here the universe becomes three in <b>1.7 ms</b>. The bar is the physical memory they use: still 3,908 pages, where three real copies (the outline) would take 11,724.",
+  dur: 2.4,
+  draw(t) {
+    const p = ease(clamp(t / 1.4, 0, 1)), Gs = universeGrids(3, p);
+    Gs.forEach((G, k) => {
+      g.globalAlpha = k === 0 ? 1 : p;
+      cells(G, D.n, i => C.kind[D.kind[i]]);
+      text(uname(k), G.x, G.y - 10, {color: C.U[k]});
+    });
+    g.globalAlpha = 1;
+    membar(24, H - 34, W - 48 - 120, D.frames[16], 3 * D.n, 1, "physical memory");
+  }
+},
+{
+  title: "The first write copies",
+  body: "When a universe writes to a page it shares, the processor faults; the kernel copies that one page, gives the writer its own copy, and lets the write through. One tic after the fork, each universe owns <b>about 27 pages</b> of its own, colored here. Everything else is still shared.",
+  dur: (80 - 17) / 12,
+  draw(t) {
+    const tic = 17 + t * 12, Gs = universeGrids(3, 1);
+    Gs.forEach((G, k) => {
+      const pf = privFirst[k];
+      cells(G, D.n, i => { const f = pf.get(i); return f != null && f <= tic ? C.U[k] : C.kind[D.kind[i]]; });
+      // newly copied pages pop
+      for (const [i, f] of pf) if (f <= tic && tic - f < 4) {
+        const [x, y] = G.pos(i), r = (1 - (tic - f) / 4) * G.s * 2;
+        g.strokeStyle = C.U[k]; g.lineWidth = 1; g.strokeRect(x - r, y - r, G.s + 2 * r, G.s + 2 * r);
+      }
+      let own = 0; for (const [, f] of pf) if (f <= tic) own++;
+      text(uname(k), G.x, G.y - 10, {color: C.U[k]});
+      mono(own + (narrow() ? " own" : " own pages"), G.x + G.w, G.y - 10, {align: "right", color: C.U[k], size: narrow() ? 11 : 12});
+    });
+    membar(24, H - 34, W - 48 - 120, D.frames[Math.min(399, Math.floor(tic))], 3 * D.n, 1, "physical memory · " + fmtTic(tic));
+  }
+},
+{
+  title: "Copied once, then free",
+  body: "Page faults per universe per tic, around the fork. A spike, then almost nothing: Doom keeps writing the same few pages, so each is copied once, on the first tic after the fork. After that, a universe costs nothing more. <b>Its 31 private pages are its entire difference</b> from the others.",
+  dur: 2,
+  draw(t) {
+    const x0 = 70, x1 = W - 40, y0 = 50, y1 = H - 60, T0 = 10, T1 = 90, maxF = 30;
+    const X = tic => lerp(x0, x1, (tic - T0) / (T1 - T0)), Y = f => lerp(y1, y0, f / maxF);
+    g.strokeStyle = C.faint; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x0, y1 + .5); g.lineTo(x1, y1 + .5); g.stroke();
+    [0, 10, 20, 30].forEach(f => { text(String(f), x0 - 10, Y(f) + 4, {align: "right"}); });
+    text("page faults in the tic", x0, y0 - 18);
+    for (let tic = T0; tic <= T1; tic += 10) text(String(tic), X(tic), y1 + 18, {align: "center"});
+    const bw = (x1 - x0) / (T1 - T0) / 3.6, a = ease(clamp(t / 1.2, 0, 1));
+    for (let tic = T0; tic < T1; tic++)
+      for (let k = 0; k < 3; k++) {
+        if (k > 0 && tic < 17) continue;
+        const f = D.faults[k][tic] || 0;
+        if (!f) continue;
+        g.fillStyle = C.U[k];
+        const h = (y1 - Y(Math.min(f, maxF))) * a;
+        g.fillRect(X(tic) + (k - 1) * bw * 1.1, y1 - h, bw, h);
+      }
+    g.strokeStyle = C.mute; g.setLineDash([3, 4]);
+    g.beginPath(); g.moveTo(X(17), y0); g.lineTo(X(17), y1); g.stroke(); g.setLineDash([]);
+    text("fork", X(17) + 6, y0 + 10, {color: C.ink});
+    [0, 1, 2].forEach(k => text(uname(k), x1 - (narrow() ? 90 : 210) + k * (narrow() ? 32 : 75), y0 - 18, {color: C.U[k]}));
+  }
+},
+{
+  title: "Same world, same hash",
+  body: "Each tic a universe hashes its world: the marine, the monsters, the random index, the clock, the bot's memory, with pointers counted by object rather than by address. At <b>tic 102</b> universes 0 and 2 step onto the same teleporter pad in the same tic, and their hashes become equal. The kernel cannot tell: it still keeps both copies. At the next checkpoint, tic 136, one of them exits, and its <b>31 pages go back to the kernel</b>.",
+  dur: (140 - 94) / 9,
+  draw(t) {
+    const tic = Math.min(140, 94 + t * 9), T = Math.floor(tic);
+    const cx = W / 2, top = 40, rowH = 21, nrows = Math.max(5, Math.floor((H - top - 90) / rowH));
+    text(uname(0), cx - 70, top, {align: "right", color: C.U[0]});
+    text(uname(2), cx + 70, top, {color: C.U[2]});
+    for (let r = 0; r < nrows; r++) {
+      const tt = T - r;
+      if (tt < 17) break;
+      const a = D.hash[0][tt], b = D.hash[2][tt], same = a === b, y = top + 26 + r * rowH;
+      g.globalAlpha = 1 - r / nrows;
+      mono(a, cx - 70, y, {align: "right", color: same ? C.merge : C.ink});
+      mono(b, cx + 70, y, {color: tt >= 136 ? C.mute : same ? C.merge : C.ink});
+      mono(String(tt), cx, y, {align: "center", color: C.mute, size: 11});
+      g.globalAlpha = 1;
+    }
+    const merged = tic >= 136;
+    const used = D.frames[Math.min(399, T)];
+    membar(24, H - 34, W - 48 - 120, used, 3 * D.n, 1, merged ? "physical memory · merged at tic 136" : "physical memory · " + fmtTic(tic));
+    if (merged) text("merge", cx + 150, top + 26, {color: C.merge, weight: 600});
+  }
+},
+{
+  title: "Thirty-two universes in 26 MB",
+  body: "On a real level, with monsters: at most 32 universes at once, 78 in all. Real copies would need the outline, <b>32 × 4,136 pages = 517 MB</b>. The universes use the filled curve: at most 6,762 pages, 26 MB. Each extra universe costs about 84 pages. At tic 4000 all 32 collapse into one, and memory falls back to a single universe's.",
+  dur: 2.5,
+  draw(t) {
+    const c = M.curve, x0 = 70, x1 = W - 40, y0 = 40, y1 = H - 60, tMax = c[c.length - 1][0];
+    const yMax = 32 * 4136, X = tic => lerp(x0, x1, tic / tMax), Y = v => lerp(y1, y0, v / yMax);
+    const a = ease(clamp(t / 1.6, 0, 1)), tEnd = a * tMax;
+    g.strokeStyle = C.faint; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x0, y1 + .5); g.lineTo(x1, y1 + .5); g.stroke();
+    [0, 128, 256, 384, 512].forEach(mb => text(mb + " MB", x0 - 10, Y(mb * 256) + 4, {align: "right"}));
+    [0, 2000, 4000, 6000].forEach(v => text(fmtTic(v), X(v), y1 + 18, {align: "center"}));
+    // what copying would cost
+    g.strokeStyle = C.mute; g.setLineDash([3, 4]); g.beginPath();
+    c.forEach(([tic, n, p], i) => { if (tic > tEnd) return; i ? g.lineTo(X(tic), Y(n * p)) : g.moveTo(X(tic), Y(n * p)); });
+    g.stroke(); g.setLineDash([]);
+    // what it costs
+    g.fillStyle = C.ink; g.beginPath(); g.moveTo(X(0), y1);
+    c.forEach(([tic, n, p, d]) => { if (tic <= tEnd) g.lineTo(X(tic), Y(d)); });
+    g.lineTo(X(Math.min(tEnd, tMax)), y1); g.closePath(); g.fill();
+    text("if every universe were a real copy", X(1700), Y(32 * 4136) - 8, {color: C.mute});
+    if (a > 0.6) {
+      const pk = c.reduce((m, r) => r[3] > m[3] ? r : m);
+      text(Math.round(pk[3] / 256) + " MB for 32 universes", X(2000), Y(pk[3]) - 12, {color: C.ink, align: "center", weight: 600});
+      text("collapse", X(4000) + 6, Y(5000) - 6, {color: C.U[2]});
+    }
+  }
+},
+{
+  title: "Where universes disagree: 86 pages",
+  body: "The memory of one universe, just before the collapse, each page colored by how many different versions of it exist across the 32 universes. <b>4,050 pages are one page</b>, shared by all. 75 exist in 32 versions, one per universe: the marine, the monsters that think every tic, the bot's memory, the clock. The whole multiverse is the difference held in those 86 pages.",
+  dur: 2,
+  draw(t) {
+    const G = grid(M.n, ...soloBox()), a = ease(clamp(t / 1.2, 0, 1));
+    cells(G, M.n, i => {
+      const v = M.ver[i];
+      if (v <= 1) return C.kind[M.kind[i]];
+      const k = Math.log(v) / Math.log(32);
+      return `rgba(245,178,58,${0.25 + 0.75 * k * a + (1 - a) * 0})`;
+    });
+    pins(G, M.labels, C.mute);
+    legend(G, [[1, "one version, shared"], [4, "a few"], [32, "32 versions"]].map(([v, s]) =>
+      [v === 1 ? C.kind[1] : `rgba(245,178,58,${0.25 + 0.75 * Math.log(v) / Math.log(32)})`, s]));
+  }
+},
+{
+  title: "Collapse: one address, 32 universes",
+  body: "Every universe descends from one process that loaded the level, so every object sits at the <b>same virtual address</b> in all of them. The bot's memory is at <code>0x" + M.brain_addr + "</code> in each. The collapse reads it there, and every monster, in the 31 other universes: <b>589 reads</b> with <code>process_vm_readv</code>, 9 ms. The survivor inherits their kills and the rooms they saw; the others exit.",
+  dur: 3.2,
+  draw(t) {
+    const n = 32, top = 34, bottom = H - 50, rh = (bottom - top) / n, x0 = narrow() ? 12 : 120, x1 = W * 0.62;
+    const bi = M.labels.brain, frac = bi / M.n, bx = lerp(x0, x1, frac);
+    const sx = W * 0.83, sy = (top + bottom) / 2;
+    for (let k = 0; k < n; k++) {
+      const y = top + k * rh + rh / 2, a = ease(clamp(t * 2 - k * 0.03, 0, 1));
+      const gone = t > 2.4 && k !== 17;
+      g.globalAlpha = gone ? Math.max(0.12, 1 - (t - 2.4) * 1.5) : 1;
+      g.fillStyle = C.kind[1]; g.fillRect(x0, y - rh * 0.3, x1 - x0, Math.max(1, rh * 0.6));
+      g.fillStyle = C.U[1]; g.fillRect(bx - 1.5, y - rh * 0.4, 3, Math.max(2, rh * 0.8));
+      if (k !== 17 && a > 0) {
+        g.strokeStyle = C.U[2]; g.lineWidth = 0.8; g.globalAlpha *= 0.55 * a;
+        g.beginPath(); g.moveTo(bx + 2, y); g.lineTo(lerp(bx + 2, sx, a), lerp(y, sy, a)); g.stroke();
+      }
+      g.globalAlpha = 1;
+    }
+    text("32 universes, the same memory map", x0, bottom + 20, {size: narrow() ? 11 : 13});
+    text("0x" + M.brain_addr, bx - 4, top - 12, {color: C.U[1], size: narrow() ? 11 : 13});
+    g.fillStyle = C.U[2]; g.beginPath(); g.arc(sx, sy, 7, 0, 7); g.fill();
+    text("survivor", sx + 14, sy + 4, {color: C.U[2]});
+    if (t > 2.4) text("6,750 → 4,138 pages", sx, sy + 30, {color: C.ink, align: "center", size: narrow() ? 11 : 13});
+  }
+},
+{
+  title: "Looking copies",
+  body: "Found while recording this. To see which pages a tic writes, the tracer first read every page with <code>process_vm_readv</code>, the call the collapse uses. Since Linux 5.19 that call pins the pages it reads, and the kernel will not pin a page shared with another process: it copies it first. <b>Reading the universe gave it a private copy of 3,894 of its pages.</b> <code>/proc/PID/mem</code> reads without pinning and copies nothing, so the tracer uses that now. The collapse is unaffected: everything it reads was already private.",
+  dur: 3,
+  draw(t) {
+    const Gs = universeGrids(3, 1), sweep = ease(clamp(t / 2.2, 0, 1)) * D.n, G = Gs[0];
+    // universe 0: read by process_vm_readv, page after page
+    cells(G, D.n, i => i < sweep ? C.U[0] : C.kind[D.kind[i]]);
+    const [rx, ry] = G.pos(Math.min(D.n - 1, Math.floor(sweep)));
+    if (sweep < D.n) { g.strokeStyle = C.U[1]; g.lineWidth = 1.5; g.strokeRect(rx - 2, ry - 2, G.s + 4, G.s + 4); }
+    const nw = narrow(), fs = nw ? 10 : 13;
+    text(nw ? "vm_readv" : "read with process_vm_readv", G.x, G.y - 10, {color: C.U[0], size: fs});
+    for (let k = 1; k < 3; k++) {
+      cells(Gs[k], D.n, i => C.kind[D.kind[i]]);
+      text(k === 1 ? (nw ? "/proc/PID/mem" : "read with /proc/PID/mem") : "not read", Gs[k].x, Gs[k].y - 10, {color: C.mute, size: fs});
+    }
+    const copied = Math.round(Math.min(sweep, D.n) / D.n * 3894);
+    mono(copied.toLocaleString("en") + (nw ? " copied" : " pages copied by reading"), G.x, G.y + G.h + 18, {color: C.U[0], size: nw ? 11 : 13});
+    mono("0 copied", Gs[1].x, Gs[1].y + Gs[1].h + 18, {color: C.mute, size: nw ? 11 : 13});
+  }
+},
+{
+  title: "The numbers",
+  body: "Everything above was recorded from two runs: the three-way fork on a small test map, and Freedoom 2 MAP01 with 32 universes and a collapse. The trace tools are in the repository: <code>-mvtrace</code> writes the physical frames, page writes, faults and timings. <a href=\"https://github.com/Kodoque1/doom-multiverse\">github.com/Kodoque1/doom-multiverse</a>",
+  dur: 1.5,
+  draw(t) {
+    const items = [["1.7 ms", "to fork a universe"], ["31 pages", "a universe's own memory"], ["13 – 44", "pages written per tic"],
+      ["26 MB", "for 32 universes (not 517)"], ["86 pages", "where 32 universes differ"], ["589 reads", "to collapse 32 into one"]];
+    const cols = W > 700 ? 3 : 2, cw = Math.min(260, (W - 60) / cols), rows = Math.ceil(items.length / cols);
+    const ox = (W - cols * cw) / 2, oy = (H - rows * 92) / 2 + 30;
+    items.forEach(([big, small], i) => {
+      const a = ease(clamp(t * 2 - i * 0.15, 0, 1)), x = ox + (i % cols) * cw, y = oy + Math.floor(i / cols) * 92;
+      g.globalAlpha = a;
+      text(big, x, y, {size: 30, weight: 650, color: C.ink});
+      text(small, x, y + 24, {size: 13});
+      g.globalAlpha = 1;
+    });
+  }
+}];
+
+// ------------------------------------------------------------------ driver
+const $ = id => document.getElementById(id);
+scenes.forEach((s, i) => {
+  const b = document.createElement("button");
+  b.setAttribute("aria-label", "Step " + (i + 1) + ": " + s.title);
+  b.onclick = () => go(i);
+  $("dots").appendChild(b);
+});
+function go(i) {
+  step = clamp(i, 0, scenes.length - 1);
+  t0 = performance.now(); fade = 0;
+  const s = scenes[step];
+  $("n").textContent = (step + 1) + " / " + scenes.length;
+  $("title").textContent = s.title;
+  $("body").innerHTML = s.body;
+  [...$("dots").children].forEach((b, k) => b.setAttribute("aria-current", k === step));
+  try { history.replaceState(null, "", "#" + (step + 1)); } catch (e) {}
+}
+$("prev").onclick = () => go(step - 1);
+$("next").onclick = () => go(step + 1);
+cv.onclick = () => go(step + 1);
+addEventListener("keydown", e => {
+  if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") { e.preventDefault(); go(step + 1); }
+  else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); go(step - 1); }
+  else if (e.key === "r" || e.key === "R") go(step);
+  else if (e.key === "Home") go(0);
+  else if (e.key === "End") go(scenes.length - 1);
+});
+addEventListener("resize", fit);
+function frame(now) {
+  if (cv.clientWidth !== W || cv.clientHeight !== H) fit();
+  const s = scenes[step];
+  let t = (now - t0) / 1000;
+  if (reduce) t = s.loop ? t : 999;
+  if (!s.loop) t = Math.min(t, s.dur + 0.001);
+  fade = Math.min(1, fade + 0.08);
+  g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+  g.globalAlpha = reduce ? 1 : fade;
+  s.draw(t);
+  g.globalAlpha = 1;
+  requestAnimationFrame(frame);
+}
+fit();
+go(Math.max(0, (parseInt(location.hash.slice(1)) || 1) - 1));
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

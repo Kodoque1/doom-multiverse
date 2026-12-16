@@ -208,6 +208,49 @@ build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -sk
 `MV_NAVDEBUG=1` logs each timeline's goals, give-ups and, when it has nothing left
 to do, what it can and cannot reach.
 
+## Underneath: what the kernel does (measured)
+
+`-mvtrace PREFIX` records, beside the run's own logs, the physical frame behind
+every writable page of every universe (from `/proc/PID/pagemap`), the pages one
+universe writes each tic (by hashing them), page faults and time per tic, and the
+cost of each fork and collapse. `tools/export_trace.py` and
+`tools/build_underneath.py` turn two traced runs into `viewer/underneath.html`, a
+step-by-step presentation of what follows.
+
+- **A universe is ~4,000 pages.** One headless Doom can write 3,908 pages on the
+  test map (15 MB) and 4,136 on MAP01.
+- **A tic writes 13 of them** on the test map, always among the same 25 pages:
+  the clock, the random index, the marine, the sectors. On MAP01, with monsters,
+  44.
+- **fork() copies nothing** (1.7 ms to fork into three). The first write to a
+  shared page faults, and the kernel copies that page. One tic after the fork each
+  universe owns 27 pages; they settle at 31. That is a universe's whole cost.
+- **Equal worlds, separate pages.** On the diamond, universes 0 and 2 hash equal
+  from tic 102 (the same teleporter pad, the same tic). The kernel still keeps
+  both copies; the merge at the next checkpoint (tic 136) frees 31 pages.
+- **32 universes in 26 MB**, at most 6,762 physical pages, where 32 copies would
+  take 517 MB. About 84 pages per extra universe. Just before the collapse, 4,050
+  of a universe's 4,136 pages exist once, shared by all 32; 86 differ, 75 of them
+  in 32 versions.
+- **The collapse** reads 589 objects across 31 universes at the same addresses, in
+  9 ms. Memory drops from 6,750 pages to 4,138.
+
+**Reading can copy.** The first tracer read pages with `process_vm_readv`, the
+call the collapse uses. Since Linux 5.19 it pins what it reads, and the kernel
+does not pin a page shared with another process: it unshares it first, that is,
+copies it. Reading one universe that way gave it a private copy of 3,894 of its
+3,907 pages. `/proc/PID/mem` reads without pinning; the tracer uses it now. The
+collapse is unaffected: a trace taken around it shows its reads copy no page,
+since everything it reads was already private.
+
+```sh
+build/src/chocolate-doom ... -file maps/diamond.wad -warp 1 -skill 4 -multiverse -mvmode tree \
+    -mvrun 400 -mvout dia -mvtrace dia -mvtraceevery 1 -mvtracewrites
+build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multiverse -mvmode tree \
+    -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout m01 -mvtrace m01 -mvtracewrites
+python3 tools/export_trace.py dia m01 > trace.json && python3 tools/build_underneath.py trace.json
+```
+
 ## Viewer
 
 `viewer/index.html` replays recorded runs. The left panel is the automap, with one dot per living timeline. The right panel is the timeline graph, with forks, merges, and amber once a timeline has fought. The two are linked: point at a lane or a dot to light up the same timeline in both. `tools/export_run.py MAP.wad RUN NAME > viewer/runs/NAME.json` exports a run. Serve the folder (`python3 -m http.server`) rather than opening the file directly, since the page fetches its runs.
@@ -236,6 +279,7 @@ Doom 2 IWAD works.
 - `src/doom/mv.c`: the multiverse mode (trunk, fork, per-tic records, collapse readout)
 - `src/doom/d_main.c`: three lines that enter it after `G_InitNew`
 - `src/doom/mv_tree.c`: the waypoint bot, the exact equivalence, the lockstep fork/merge/collapse runner
+- `src/doom/mv_trace.c`: the kernel-level tracer (`-mvtrace`)
 - `src/doom/mv_nav.c`: the real-map bot (navmesh, doors, lifts, switches, teleporters, exit, doubt, memory)
 - `tools/navmesh.py`: an existing map's navmesh, from GL nodes
 - `tools/mkmap.py`: rooms, things and the bot's route into a vanilla map

@@ -33,6 +33,7 @@
 #include <stdint.h>
 #include <unistd.h>
 #include <semaphore.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -53,6 +54,9 @@
 #include "i_system.h"
 #include "mv.h"
 #include "mv_nav.h"
+#include "mv_trace.h"
+#include <sys/resource.h>
+#include <time.h>
 
 // ================================================================ the bot
 
@@ -376,6 +380,7 @@ typedef struct
     uint32_t canon;
     int      wp, x, y, health, kills;
     pid_t    pid;
+    long     minflt, step_ns;              // for the tracer: page faults and time this tic
 } mv_slot_t;
 
 typedef struct
@@ -485,6 +490,12 @@ static void tl_loop(int me)
                 break;
 
             case CMD_STEP:
+            {
+                struct rusage ru0, ru1;
+                struct timespec t0, t1;
+
+                getrusage(RUSAGE_SELF, &ru0);
+                clock_gettime(CLOCK_MONOTONIC, &t0);
                 event = bot_think(&tree_cmds[0]);
                 if (event != EV_DEAD && event != EV_EXIT)
                 {
@@ -497,8 +508,13 @@ static void tl_loop(int me)
                 if (gamestate != GS_LEVEL)
                     event = EV_EXIT;    // it pressed the exit: this timeline finished the level
                 tl_publish(me, event);
+                clock_gettime(CLOCK_MONOTONIC, &t1);
+                getrusage(RUSAGE_SELF, &ru1);
+                s->minflt = ru1.ru_minflt - ru0.ru_minflt;
+                s->step_ns = (t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec);
                 sem_post(&S->done);
                 break;
+            }
         }
     next:
         ;
@@ -534,6 +550,21 @@ static int mv_dead_in(pid_t pid, mobj_t *m)
            || c.health <= 0;
 }
 
+static void trace_live(int nslots, const int *live, int tag)
+{
+    static int   sl[MV_SLOTS];
+    static pid_t pd[MV_SLOTS];
+    int s, n = 0;
+
+    for (s = 0; s < nslots; s++)
+        if (live[s] && S->s[s].pid)
+        {
+            sl[n] = s;
+            pd[n++] = S->s[s].pid;
+        }
+    MVT_FramesTagged(tag, n, sl, pd);
+}
+
 static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
 {
     thinker_t *th;
@@ -546,6 +577,9 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
             best = s;
     if (best < 0)
         return -1;
+
+    if (MVT_On())
+        trace_live(nslots, live, -tic);     // every universe, just before it is read
 
     S->ncollapse = 0;
     for (th = thinkercap.next; th != &thinkercap; th = th->next)
@@ -586,6 +620,9 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
                 reads++;
             }
 
+    if (MVT_On())
+        trace_live(nslots, live, -(tic + 1000000));  // ...and just after: reading copies
+
     S->s[best].cmd = CMD_COLLAPSE;
     sem_post(&S->s[best].go);
     sem_wait(&S->done);
@@ -621,6 +658,9 @@ void MV_Tree(void)
     static int was_doubting[MV_SLOTS];
     static uint8_t seen[MV_SLOTS][NAV_MAXSEC];   // where each timeline has been (for the viewer)
     FILE *fpos = NULL, *fev = NULL;
+    int trace_writes = 0;
+    static int   tr_slots[MV_SLOTS];
+    static pid_t tr_pids[MV_SLOTS];
 
     if ((p = M_CheckParmWithArgs("-mvrun", 1)))
         run = atoi(myargv[p + 1]);
@@ -638,6 +678,16 @@ void MV_Tree(void)
         fev = fopen(path, "w");
         if (fpos) fprintf(fpos, "tic,slot,x,y,health,kills,state\n");
         if (fev) fprintf(fev, "tic,event,slot,other,wp\n");
+    }
+
+    if ((p = M_CheckParmWithArgs("-mvtrace", 1)))
+    {
+        int every = 35, q;
+        if ((q = M_CheckParmWithArgs("-mvtraceevery", 1)))
+            every = atoi(myargv[q + 1]);
+        trace_writes = M_CheckParm("-mvtracewrites") > 0;
+        if (!MVT_Init(myargv[p + 1], every))
+            I_Error("mv: cannot write the trace");
     }
 
     bot_load();
@@ -662,6 +712,28 @@ void MV_Tree(void)
     live[0] = 1;
     parent[0] = -1;
     if (fev) fprintf(fev, "0,start,0,-1,0\n");
+
+    if (MVT_On())
+    {
+        size_t bs;
+        const void *brain;
+
+        while (!S->s[0].pid)
+            sched_yield();
+        MVT_Regions(S->s[0].pid);
+        // a few objects, at the addresses they have in every universe
+        MVT_Symbol("players", players, sizeof(players));
+        MVT_Symbol("prndindex", &prndindex, sizeof(prndindex));
+        MVT_Symbol("leveltime", &leveltime, sizeof(leveltime));
+        MVT_Symbol("thinkercap", &thinkercap, sizeof(thinkercap));
+        MVT_Symbol("sectors", sectors, numsectors * sizeof(sector_t));
+        MVT_Symbol("lines", lines, numlines * sizeof(line_t));
+        MVT_Symbol("marine", players[0].mo, sizeof(mobj_t));
+        if (nav_mode && (brain = Nav_Brain(&bs)))
+            MVT_Symbol("brain", brain, bs);
+        else
+            MVT_Symbol("brain", &bot_wp, sizeof(bot_wp));
+    }
 
     for (tic = 0; tic < run; tic++)
     {
@@ -689,6 +761,7 @@ void MV_Tree(void)
                 continue;
             if (fpos)
                 fprintf(fpos, "%d,%d,%d,%d,%d,%d,%08x\n", tic, s, sl->x, sl->y, sl->health, sl->kills, sl->canon);
+            MVT_Tick(tic, s, sl->minflt, sl->step_ns);
 
             if (nav_mode && sl->wp >= 0 && sl->wp < NAV_MAXSEC && !seen[s][sl->wp])
             {
@@ -766,11 +839,17 @@ void MV_Tree(void)
                         sem_wait(&S->done);
                         break;
                     }
-                    sl->cmd = CMD_FORK;
-                    sl->fork_k = k;
-                    sl->fork_base = nslots;
-                    sem_post(&sl->go);
-                    sem_wait(&S->done);
+                    {
+                        struct timespec t0, t1;
+                        clock_gettime(CLOCK_MONOTONIC, &t0);
+                        sl->cmd = CMD_FORK;
+                        sl->fork_k = k;
+                        sl->fork_base = nslots;
+                        sem_post(&sl->go);
+                        sem_wait(&S->done);
+                        clock_gettime(CLOCK_MONOTONIC, &t1);
+                        MVT_Cost(tic, "fork", (t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec), k);
+                    }
                     forks++;
                     for (c = 1; c < k; c++)
                     {
@@ -787,7 +866,12 @@ void MV_Tree(void)
 
         if (tic == collapse_at)
         {
-            int b = mv_collapse(nslots, live, tic, fev), k;
+            struct timespec t0, t1;
+            int b, k;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            b = mv_collapse(nslots, live, tic, fev);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            MVT_Cost(tic, "collapse", (t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec), b);
             // what the survivor now knows: the rooms the others walked through
             if (b >= 0 && nav_mode)
                 for (k = 0; k < NAV_MAXSEC; k++)
@@ -804,6 +888,21 @@ void MV_Tree(void)
                 now += live[s];
             if (now > peak)
                 peak = now;
+        }
+        if (MVT_On())
+        {
+            int n = 0;
+            for (s = 0; s < nslots; s++)
+                if (live[s])
+                {
+                    while (!S->s[s].pid)     // a universe born this tic: wait for it to say who it is
+                        sched_yield();
+                    tr_slots[n] = s;
+                    tr_pids[n++] = S->s[s].pid;
+                }
+            MVT_Frames(tic, n, tr_slots, tr_pids);
+            if (trace_writes && live[0])
+                MVT_Writes(tic, S->s[0].pid);
         }
         while (waitpid(-1, NULL, WNOHANG) > 0)
             ;
@@ -827,6 +926,7 @@ void MV_Tree(void)
     }
     if (fpos) fclose(fpos);
     if (fev) fclose(fev);
+    MVT_Close();
     while (wait(NULL) > 0)
         ;
     fflush(stdout);
