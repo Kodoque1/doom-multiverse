@@ -30,6 +30,7 @@
 #include "doomstat.h"
 
 #include "r_local.h"
+#include "mv_demo.h"
 #include "r_sky.h"
 
 
@@ -282,6 +283,10 @@ void R_RenderSegLoop (void)
 	    dc_texturemid = rw_midtexturemid;
 	    dc_source = R_GetColumn(midtexture,texturecolumn);
 	    colfunc ();
+	    // a screen on this wall, looking into another timeline (mv_demo.c)
+	    if (mvd_wall_screen >= 0)
+		MVD_ScreenColumn(mvd_wall_screen, rw_x, texturecolumn - (sidedef->textureoffset >> FRACBITS),
+				 yl, yh, rw_scale);
 	    ceilingclip[rw_x] = viewheight;
 	    floorclip[rw_x] = -1;
 	}
@@ -390,6 +395,7 @@ R_StoreWallRange
     
     sidedef = curline->sidedef;
     linedef = curline->linedef;
+    mvd_wall_screen = MVD_ScreenOfSide((int) (sidedef - sides));
 
     // mark the segment as visible for auto map
     linedef->flags |= ML_MAPPED;

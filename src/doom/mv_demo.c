@@ -9,14 +9,18 @@
 //     world last forked from or into (its twin); grey, the others; a blue cross
 //     where one died. This world's own marine is white. Rooms come from the bot's memory, so at a collapse the
 //     survivor's map fills in with every room its other selves saw.
-//   - Screens on the walls (placed by tools/screens.py) show the twin's view, live.
+//   - Screens on the walls (placed by tools/screens.py) show the twin's view, live:
+//     glowing rectangles drawn over the wall, column by column, in perspective.
 //     Static once the twin is dead; its last frame once it has left the level;
 //     black once it has merged or collapsed away. The twin's own screens show
-//     this world, a tic late: a hall of mirrors between two universes.
+//     this world, a tic late: a hall of mirrors between two universes. The bot
+//     glances at the screens it passes (mv_nav.c), and the director cuts to a
+//     timeline that is looking at one.
 //
 // Keys: Tab automap, left/right another timeline, A back to the automatic
 // director, Esc quit. -mvrecord FILE.mp4 records the director's cut instead
-// (through ffmpeg), as fast as it can render.
+// (through ffmpeg), as fast as it can render; -mvdirlog FILE writes what the
+// director showed, tic by tic (tools/cut_highlights.py cuts a reel from it).
 //
 // Drawing changes nothing the game runs on: NetUpdate, the one renderer call
 // that reaches game input, is off (singletics), and nothing the renderer writes
@@ -41,6 +45,8 @@
 #include "m_argv.h"
 #include "m_misc.h"
 #include "r_local.h"
+#include "r_draw.h"
+#include "p_local.h"
 #include "r_data.h"
 #include "st_stuff.h"
 #include "hu_stuff.h"
@@ -66,7 +72,7 @@ typedef struct
     int      want[MVD_SLOTS_MAX];    // coordinator: 1 draw the view, 2 the automap
     int      buf[MVD_SLOTS_MAX];     // the last finished frame (-1: none yet)
     int      pal[MVD_SLOTS_MAX];
-    int      screen_cols[MVD_SLOTS_MAX];   // how much of a screen the last frame showed
+    int      screen_cols[MVD_SLOTS_MAX];   // how many pixels of screen the last frame showed
     fixed_t  x[MVD_SLOTS_MAX], y[MVD_SLOTS_MAX];
     angle_t  ang[MVD_SLOTS_MAX];
     uint8_t  frame[MVD_SLOTS_MAX][2][FW * FH];
@@ -79,7 +85,49 @@ static pixel_t comp[FW * FH];
 static byte   *playpal;
 static char    note[80];
 static int     note_until, shown_twin = -1;
-int            mvd_screentex = -1;
+static FILE   *dirlog;
+extern pixel_t *ylookup[];               // r_draw.c
+extern int      columnofs[];
+
+// the screens on the walls (the MVSCREEN lump)
+#define MVD_MAXSCR 16
+static struct { int line, side, u0, u1; fixed_t z0, z1, cx, cy; } scr[MVD_MAXSCR];
+static int  nscr;
+static int *side_screen;            // per sidedef: its screen, or -1
+int         mvd_wall_screen = -1;
+
+static void load_screens(void)
+{
+    int lump = W_CheckNumForName("MVSCREEN"), len, i;
+    char *t, *q;
+
+    nscr = 0;
+    if (lump < 0)
+        return;
+    len = W_LumpLength(lump);
+    t = Z_Malloc(len + 1, PU_STATIC, NULL);
+    memcpy(t, W_CacheLumpNum(lump, PU_STATIC), len);
+    t[len] = 0;
+    side_screen = Z_Malloc(numsides * sizeof(int), PU_STATIC, NULL);
+    for (i = 0; i < numsides; i++)
+        side_screen[i] = -1;
+    for (q = t; q && *q && nscr < MVD_MAXSCR; q = strchr(q, '\n') ? strchr(q, '\n') + 1 : NULL)
+    {
+        int ln, sd, u0, u1, z0, z1;
+        if (sscanf(q, "screen %d %d %d %d %d %d", &ln, &sd, &u0, &u1, &z0, &z1) == 6
+            && ln >= 0 && ln < numlines && sd >= 0 && sd < numsides)
+        {
+            line_t *l = &lines[ln];
+            fixed_t len2 = P_AproxDistance(l->dx, l->dy), u = (u0 + u1) / 2 * FRACUNIT;
+            scr[nscr].line = ln; scr[nscr].side = sd; scr[nscr].u0 = u0; scr[nscr].u1 = u1;
+            scr[nscr].z0 = z0 * FRACUNIT; scr[nscr].z1 = z1 * FRACUNIT;
+            scr[nscr].cx = l->v1->x + FixedMul(FixedDiv(l->dx, len2), u);
+            scr[nscr].cy = l->v1->y + FixedMul(FixedDiv(l->dy, len2), u);
+            side_screen[sd] = nscr++;
+        }
+    }
+    Z_Free(t);
+}
 
 int MVD_On(void) { return on; }
 
@@ -117,6 +165,9 @@ int MVD_Init(int slots)
     D->status[0] = ST_LIVE;
     D->n = 1;
     singletics = true;          // the renderer must not poll for input or network tics
+    load_screens();
+    if ((p = M_CheckParmWithArgs("-mvdirlog", 1)))
+        dirlog = fopen(myargv[p + 1], "w");
     playpal = W_CacheLumpName("PLAYPAL", PU_STATIC);
     on = 1;
     return 1;
@@ -125,40 +176,58 @@ int MVD_Init(int slots)
 // ---------------------------------------------------------------- in a timeline
 
 static int me_now;
-static uint8_t screen[128 * 128];       // column-major, like a wall texture
+static int screen_cols;                 // pixels of screen drawn in this frame
+static const uint8_t *tw_frame;         // what the screens show this frame
+static int tw_state;
+static uint32_t noise = 2463534242u;
 
-static int screen_cols;                 // columns of screen drawn in this frame
-
-byte *MVD_ScreenColumn(int col)
+int MVD_ScreenOfSide(int side)
 {
-    screen_cols++;
-    return screen + (col & 127) * 128;
+    return side_screen && D ? side_screen[side] : -1;
 }
 
-// What the screens on this world's walls show: its twin.
-static void prepare_screen(int me, int tic)
+// One column of a screen: where its top and bottom edges project for this
+// column of the wall, the twin's frame between them - full bright, a screen
+// glows - and a rim lit like the wall around it.
+void MVD_ScreenColumn(int i, int x, int u, int yl, int yh, fixed_t scale)
 {
-    int t = D->twin[me], st = t >= 0 ? D->status[t] : ST_NONE, x, y;
-    static uint32_t rnd = 2463534242u;
+    int64_t top, bot;
+    int y, y0, y1, fu, col, w = scr[i].u1 - scr[i].u0;
 
-    memset(screen, 0, sizeof(screen));                  // black, outside the screen
-    for (x = 1; x < 127; x++)                           // a grey rim
-        for (y = 23; y < 104; y++)
-            screen[x * 128 + y] = 100;
-    for (x = 4; x < 124; x++)
-        for (y = 26; y < 101; y++)
+    if (u < scr[i].u0 || u >= scr[i].u1)
+        return;
+    top = (int64_t) centeryfrac - (((int64_t) (scr[i].z1 - viewz) * scale) >> FRACBITS);
+    bot = (int64_t) centeryfrac - (((int64_t) (scr[i].z0 - viewz) * scale) >> FRACBITS);
+    if (bot <= top)
+        return;
+    y0 = (int) ((top + FRACUNIT - 1) >> FRACBITS);
+    y1 = (int) ((bot - 1) >> FRACBITS);
+    if (y0 < yl) y0 = yl;
+    if (y1 > yh) y1 = yh;
+    if (y1 >= y0)
+        screen_cols += y1 - y0 + 1;     // pixels of screen on view (counted as drawn)
+    fu = (u - scr[i].u0) * 65536 / w;
+    col = fu * FW >> 16;
+    for (y = y0; y <= y1; y++)
+    {
+        int fv = (int) ((((int64_t) y << FRACBITS) + FRACUNIT / 2 - top) * 65536 / (bot - top));
+        pixel_t *dest = ylookup[y] + columnofs[x];
+        uint8_t c;
+
+        if (fu < 4 * 65536 / w || fu > 65536 - 4 * 65536 / w || fv < 2600 || fv > 65536 - 2600)
         {
-            uint8_t c = 0;
-            if (st == ST_DEAD)
-            {
-                rnd ^= rnd << 13; rnd ^= rnd >> 17; rnd ^= rnd << 5;
-                c = 80 + (rnd >> 27);                   // static
-            }
-            else if ((st == ST_LIVE || st == ST_EXIT) && D->buf[t] >= 0)
-                c = D->frame[t][D->buf[t]][((y - 26) * FH / 75) * FW + (x - 4) * FW / 120];
-            screen[x * 128 + y] = c;
+            *dest = dc_colormap[100];           // the rim
+            continue;
         }
-    (void) tic;
+        if (tw_state == ST_DEAD)
+        {
+            noise ^= noise << 13; noise ^= noise >> 17; noise ^= noise << 5;
+            c = 80 + (noise >> 27);             // static
+        }
+        else
+            c = tw_frame ? tw_frame[(fv * FH >> 16) * FW + col] : 0;
+        *dest = colormaps[c];                   // full bright
+    }
 }
 
 // The other marines on the automap.
@@ -214,21 +283,11 @@ static void render(int me, int tic, int map)
 
     if (!ready)
     {
-        int lump = W_CheckNumForName("MVSCREEN");
-
         I_VideoBuffer = Z_Malloc(FW * FH, PU_STATIC, NULL);
         memset(I_VideoBuffer, 0, FW * FH);
         V_RestoreBuffer();
         R_SetViewSize(10, 0);           // the view, and the status bar
         R_ExecuteSetViewSize();
-        if (lump >= 0)
-        {
-            char name[9] = {0};
-            const char *t = W_CacheLumpNum(lump, PU_STATIC);
-            for (i = 0; i < 8 && i < W_LumpLength(lump) && !isspace((unsigned char) t[i]); i++)
-                name[i] = t[i];
-            mvd_screentex = R_CheckTextureNumForName(name);
-        }
         AM_ExtraDrawer = am_extras;
         ready = 1;
     }
@@ -242,7 +301,11 @@ static void render(int me, int tic, int map)
             if ((f >= 0 && f < NAV_MAXSEC && seen[f]) || (b >= 0 && b < NAV_MAXSEC && seen[b]))
                 lines[i].flags |= ML_MAPPED;
         }
-    prepare_screen(me, tic);
+    {
+        int t = D->twin[me];
+        tw_state = t >= 0 ? D->status[t] : ST_NONE;
+        tw_frame = (tw_state == ST_LIVE || tw_state == ST_EXIT) && D->buf[t] >= 0 ? D->frame[t][D->buf[t]] : NULL;
+    }
     screen_cols = 0;
     if (map)
     {
@@ -339,6 +402,45 @@ void MVD_Event(int tic, int kind, int slot, int other)
     }
 }
 
+// Is timeline s looking at a screen - one whose twin is still alive - from
+// nearby, in front of it, near the middle of its view, with no wall between?
+static int segs_cross(fixed_t ax, fixed_t ay, fixed_t bx, fixed_t by, line_t *l)
+{
+    int64_t x1 = l->v1->x >> FRACBITS, y1 = l->v1->y >> FRACBITS, x2 = l->v2->x >> FRACBITS, y2 = l->v2->y >> FRACBITS;
+    int64_t Ax = ax >> FRACBITS, Ay = ay >> FRACBITS, Bx = bx >> FRACBITS, By = by >> FRACBITS;
+    int64_t d1 = (x2 - x1) * (Ay - y1) - (y2 - y1) * (Ax - x1);
+    int64_t d2 = (x2 - x1) * (By - y1) - (y2 - y1) * (Bx - x1);
+    int64_t e1 = (Bx - Ax) * (y1 - Ay) - (By - Ay) * (x1 - Ax);
+    int64_t e2 = (Bx - Ax) * (y2 - Ay) - (By - Ay) * (x2 - Ax);
+    return ((d1 < 0 && d2 > 0) || (d1 > 0 && d2 < 0)) && ((e1 < 0 && e2 > 0) || (e1 > 0 && e2 < 0));
+}
+
+static int sees_screen(int s)
+{
+    int i, j, t = D->twin[s];
+
+    if (t < 0 || D->status[t] != ST_LIVE)
+        return 0;
+    for (i = 0; i < nscr; i++)
+    {
+        fixed_t d = P_AproxDistance(scr[i].cx - D->x[s], scr[i].cy - D->y[s]);
+        int32_t off = (int32_t) (R_PointToAngle2(D->x[s], D->y[s], scr[i].cx, scr[i].cy) - D->ang[s]);
+        if (d > 520 * FRACUNIT || d < 64 * FRACUNIT)
+            continue;
+        if (abs((int) ((int64_t) off * 180 / 0x80000000LL)) > 30)
+            continue;
+        if (P_PointOnLineSide(D->x[s], D->y[s], &lines[scr[i].line]) != 0)
+            continue;
+        for (j = 0; j < numlines; j++)
+            if (j != scr[i].line && !lines[j].backsector
+                && segs_cross(D->x[s], D->y[s], scr[i].cx, scr[i].cy, &lines[j]))
+                break;
+        if (j == numlines)
+            return 1;
+    }
+    return 0;
+}
+
 static int next_live(int from, int dir, const int *live, int nslots)
 {
     int i, s = from;
@@ -352,14 +454,53 @@ static int next_live(int from, int dir, const int *live, int nslots)
     return from;
 }
 
-// The director: keep watching; when the watched world ends, follow its twin
-// (or, failing that, its nearest living ancestor, or any world).
-static void direct(const int *live, int nslots)
+// The director. A shot lasts at least four seconds. While the watched marine has
+// a screen in view, it stays (and a second after). Otherwise, once the shot is
+// long enough, it cuts to another timeline that has one in view. Geometry says
+// who might ("scouts"); a scout then draws one frame, and the renderer counts
+// how much screen it really drew - closed doors and steps hide screens that the
+// geometry cannot know about. When the watched world ends it follows the twin
+// (or, failing that, the nearest living ancestor, or any world).
+#define SCOUTS 3
+static int shot_start, watching_screen, screen_until, scout[SCOUTS], nscout;
+
+static void direct(int tic, const int *live, int nslots)
 {
-    int s;
+    int s, i, from = watched, best = -1, bestc = 2500;
 
     if (watched < nslots && live[watched])
+    {
+        if (D->buf[watched] >= 0 && D->screen_cols[watched] >= 1200)
+            screen_until = tic + 35;
+        watching_screen = tic < screen_until;
+        // last tic's scouts: did one really see a screen?
+        for (i = 0; i < nscout; i++)
+            if (live[scout[i]] && D->screen_cols[scout[i]] > bestc)
+            {
+                best = scout[i];
+                bestc = D->screen_cols[scout[i]];
+            }
+        nscout = 0;
+        if (!watching_screen && !manual_watch && tic - shot_start >= 140)
+        {
+            if (best >= 0)
+            {
+                watched = best;
+                shot_start = tic;
+                screen_until = tic + 35;
+                watching_screen = 1;
+                say(tic, "TIMELINE %d, LOOKING INTO TIMELINE %d", best, D->twin[best]);
+                shown_twin = D->twin[best];
+                return;
+            }
+            for (s = 0; s < nslots && nscout < SCOUTS; s++)
+                if (live[s] && s != watched && sees_screen(s))
+                    scout[nscout++] = s;
+        }
         return;
+    }
+    nscout = 0;
+    shot_start = tic;
     s = D->twin[watched];
     if (s >= 0 && s < nslots && live[s])
     {
@@ -378,6 +519,7 @@ static void direct(const int *live, int nslots)
             watched = s;
             return;
         }
+    (void) from;
 }
 
 static int auto_map(int tic)
@@ -422,15 +564,19 @@ int MVD_BeforeTic(int tic, const int *live, int nslots)
         keys(live, nslots);
     if (stop)
         return 0;
-    direct(live, nslots);
+    direct(tic, live, nslots);
     D->n = nslots;
     for (s = 0; s < nslots; s++)
         D->want[s] = 0;
-    map = manual_map >= 0 ? manual_map : auto_map(tic);
+    map = manual_map >= 0 ? manual_map : auto_map(tic) && !watching_screen;
+
     D->want[watched] = map ? 2 : 1;
     t = D->twin[watched];
     if (t >= 0 && t < nslots && live[t])
         D->want[t] = 1;         // its frame is what this world's screens show
+    for (s = 0; s < nscout; s++)
+        if (!D->want[scout[s]])
+            D->want[scout[s]] = 1;  // a scout: draw one frame, so we know what it sees
     return 1;
 }
 
@@ -466,11 +612,15 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
     else
         memset(comp, 0, sizeof(comp));
     // the first time a screen fills a good part of the view, say whose world it shows
-    if (b >= 0 && D->screen_cols[watched] >= 48 && D->twin[watched] >= 0 && D->twin[watched] != shown_twin)
+    if (b >= 0 && D->screen_cols[watched] >= 2500 && D->twin[watched] >= 0 && D->twin[watched] != shown_twin)
     {
         shown_twin = D->twin[watched];
         say(tic, "ON THE SCREEN: TIMELINE %d", shown_twin, 0);
     }
+    // what was shown: tic, timeline, a screen shot?, automap?, screen pixels on view
+    if (dirlog)
+        fprintf(dirlog, "%d %d %d %d %d\n", tic, watched, watching_screen, D->want[watched] == 2,
+                b >= 0 ? D->screen_cols[watched] : 0);
     V_UseBuffer(comp);
     M_snprintf(line, sizeof(line), "TIMELINE %d   %d WORLD%s", watched, n, n == 1 ? "" : "S");
     text(2, 2, line);
@@ -502,6 +652,9 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
 
 void MVD_End(void)
 {
+    if (dirlog)
+        fclose(dirlog);
+    dirlog = NULL;
     if (rec)
         pclose(rec);
     rec = NULL;

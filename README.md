@@ -3,9 +3,10 @@
 Doom universes that `fork(2)` when the player hesitates, run side by side, merge
 back when they become the same world, and collapse into one.
 
-**[Watch the 31-second demo](media/highlights.mp4)**: one timeline of Freedoom 2 MAP01, watched from inside. The screen on the
-wall shows its twin's view, live; the automap shows every other timeline's
-marine; at tic 4000 the 32 worlds collapse into one.
+**[Watch the 31-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. The
+screens on the walls show the view from the timeline that took the other way,
+live; the automap shows every other timeline's marine; at tic 4000 the 32 worlds
+collapse into one.
 
 ## What it does
 
@@ -27,16 +28,18 @@ This is [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with 
   [unfork](https://github.com/whitequark/unfork)) and inherits their kills and
   every room they saw.
 - **Watching from inside.** A window on one timeline: wall screens that look
-  into its twin, and an automap with the other timelines' marines.
+  into its twin (the marine stops to look at them), an automap with the other
+  timelines' marines, and a director that cuts to whichever timeline is looking
+  at a screen.
 
 ## Measured, Freedoom 2 MAP01, skill 3, at most 32 timelines
 
 | | |
 |---|---|
-| timelines | 78 (77 forks), 34 finished the level, 13 died |
-| first exit | tic 6753 with a collapse at tic 4000; tic 7394 for one marine that never forks |
-| collapse | 32 worlds into one: 589 memory reads, 19 ms |
-| memory | 32 worlds in 26 MB; as 32 copies, 517 MB. A world costs ~84 pages of its own |
+| timelines | 89 (88 forks), 56 finished the level, 2 died |
+| first exit | tic 7089 with a collapse at tic 4000; tic 7269 for one marine that never forks |
+| collapse | 32 worlds into one: 589 memory reads, 9 ms |
+| memory | 32 worlds in 27 MB; as 32 copies, 518 MB. A world costs ~85 pages of its own |
 
 Runs are deterministic: the same command gives byte-identical logs, whether or
 not anything is drawn.
@@ -60,7 +63,7 @@ pip install numpy          # for the tools; zdbsp must be installed too
 python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
 build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
     -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout run
-python3 tools/screens.py freedoom2.wad maps/fd2map01.wad run
+python3 tools/screens.py maps/fd2map01.wad run
 build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
     -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvdemo
 ```

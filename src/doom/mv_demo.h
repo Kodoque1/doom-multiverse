@@ -3,6 +3,7 @@
 #define MV_DEMO_H
 
 #include "doomtype.h"
+#include "m_fixed.h"
 
 #define MVD_SLOTS_MAX 2048          // as many as the runner has
 
@@ -17,8 +18,10 @@ void MVD_End(void);
 
 enum { MVD_FORK, MVD_DEATH, MVD_EXIT, MVD_MERGE, MVD_COLLAPSE };
 
-// the renderer asks for the screen texture's columns here
-extern int mvd_screentex;
-byte *MVD_ScreenColumn(int col);
+// the wall renderer: is there a screen on this sidedef, and draw one column of it
+// (u: distance along the line from its first vertex; yl..yh: the wall's rows)
+extern int mvd_wall_screen;
+int  MVD_ScreenOfSide(int side);
+void MVD_ScreenColumn(int screen, int x, int u, int yl, int yh, fixed_t scale);
 
 #endif

@@ -43,11 +43,11 @@
 #include "i_system.h"
 #include "mv_nav.h"
 
-#define DOUBT_TICS   24          // how long the bot hesitates before the fork
+#define DOUBT_TICS   40          // how long the bot hesitates before the fork: a slow look each way
 #define STUCK_TICS   70          // x2: tics without getting closer before giving a room up
 
 typedef struct { int sector, x, y, p0, np, width, crack; } cell_t;
-typedef struct { int a, b, line, mx, my, cost; } port_t;
+typedef struct { int a, b, line, mx, my, cost, x1, y1, x2, y2; } port_t;
 
 static cell_t *cells;
 static port_t *ports;
@@ -63,6 +63,12 @@ static int     liftlow[NAV_MAXSEC], lifthigh[NAV_MAXSEC];   // a lift's floors, 
 static struct { int line, cell, special, tag, x, y; } sw[NAV_MAXSW];
 static struct { int line, cell, dest, bx, by; } tp[NAV_MAXTP];
 static int nsw, ntp;
+
+// Screens on the walls (the MVSCREEN lump, from tools/screens.py): the bot glances
+// at the ones it passes.
+#define NAV_MAXSCR 16
+static struct { fixed_t cx, cy; int line, cell; } scr[NAV_MAXSCR];
+static int nscr;
 
 // The bot's whole state: copied by every fork, hashed into the equivalence.
 static struct
@@ -87,7 +93,18 @@ static struct
     uint32_t lineage;            // which way it went at each divergence
     int      best_d, best_t;      // closest it has got to its goal, and since when
     int      reached;            // set the tic it reaches its goal (a merge checkpoint)
+    int      turnv;              // how fast its view is turning (eased)
+    int      glance, glance_t;   // the screen it is looking at, and for how much longer
+    int      glanced[NAV_MAXSCR];// when it last looked at each screen
+    int      noway[8], noway_until[8];   // portals it found it cannot use (a lift that never came)
+    int      noway_i;
 } nb;
+
+// What it means to do this tic: where to go, where to look. The motor turns
+// that into Doom's inputs (Nav_Think, at the end).
+static struct { int move, look, speed, cap; fixed_t mx, my, lx, ly; } want;
+
+enum { SLOW = 0x10, WALK = 0x19, RUN = 0x32 };
 
 // ---------------------------------------------------------------- loading
 
@@ -143,6 +160,7 @@ int Nav_Load(void)
                     port_t *q = &ports[np];
                     q->a = a; q->b = b; q->line = h;
                     q->mx = (c + f) / 2; q->my = (d + g) / 2;
+                    q->x1 = c; q->y1 = d; q->x2 = f; q->y2 = g;
                 }
                 np++;
             }
@@ -234,8 +252,42 @@ int Nav_Load(void)
             cells[i].crack = lo;
     }
 
+    // screens: centre of each, and the cell in front of it
+    {
+        int sl = W_CheckNumForName("MVSCREEN");
+        nscr = 0;
+        if (sl >= 0)
+        {
+            int slen = W_LumpLength(sl);
+            char *t = Z_Malloc(slen + 1, PU_STATIC, NULL), *q;
+            memcpy(t, W_CacheLumpNum(sl, PU_STATIC), slen);
+            t[slen] = 0;
+            for (q = t; q && *q && nscr < NAV_MAXSCR; q = strchr(q, '\n') ? strchr(q, '\n') + 1 : NULL)
+            {
+                int ln, sd, u0, u1, z0, z1;
+                if (sscanf(q, "screen %d %d %d %d %d %d", &ln, &sd, &u0, &u1, &z0, &z1) == 6 && ln >= 0 && ln < numlines)
+                {
+                    line_t *l = &lines[ln];
+                    fixed_t len = P_AproxDistance(l->dx, l->dy), u = (u0 + u1) / 2 * FRACUNIT;
+                    fixed_t ux = FixedDiv(l->dx, len), uy = FixedDiv(l->dy, len);
+                    scr[nscr].line = ln;
+                    scr[nscr].cx = l->v1->x + FixedMul(ux, u);
+                    scr[nscr].cy = l->v1->y + FixedMul(uy, u);
+                    // the front of a line is on its right, looking from v1 to v2
+                    scr[nscr].cell = (int) (R_PointInSubsector(scr[nscr].cx + FixedMul(uy, 32 * FRACUNIT),
+                                                               scr[nscr].cy - FixedMul(ux, 32 * FRACUNIT)) - subsectors);
+                    nscr++;
+                }
+            }
+            Z_Free(t);
+        }
+    }
+
     memset(&nb, 0, sizeof(nb));
     nb.goal = -1;
+    nb.glance = -1;
+    for (i = 0; i < NAV_MAXSCR; i++)
+        nb.glanced[i] = -100000;
     return 1;
 }
 
@@ -309,6 +361,12 @@ static int passable_ex(int a, int b, port_t *q, int plan)
         return 1;
     if (lines[q->line].flags & ML_BLOCKING)
         return 0;
+    {
+        int i, qi = (int) (q - ports);
+        for (i = 0; i < 8; i++)
+            if (nb.noway[i] == qi + 1 && leveltime < nb.noway_until[i])
+                return 0;
+    }
     // walking forward through a teleporter line takes you somewhere else entirely:
     // that is a teleport edge of its own, not this portal
     if (is_teleport_line(q->line) && lines[q->line].frontsector == &sectors[sa]
@@ -494,16 +552,126 @@ static int best_cell_of(int s)
 
 // ---------------------------------------------------------------- steering
 
+// Look at (x, y). Returns nothing to turn by: the motor turns, eased. *deg is
+// how far off it is looking now.
 static short turn_to(mobj_t *mo, fixed_t x, fixed_t y, int *deg)
 {
-    angle_t want = R_PointToAngle2(mo->x, mo->y, x, y);
-    int32_t delta = (int32_t)(want - mo->angle);
-    int turn = delta >> 16;
+    angle_t a = R_PointToAngle2(mo->x, mo->y, x, y);
+    int32_t delta = (int32_t)(a - mo->angle);
 
     *deg = abs((int)((int64_t) delta * 180 / 0x80000000LL));
-    if (turn > 1280) turn = 1280;
-    if (turn < -1280) turn = -1280;
-    return (short) turn;
+    want.look = 1;
+    want.lx = x;
+    want.ly = y;
+    return 0;
+}
+
+static void move_to(fixed_t x, fixed_t y, int speed)
+{
+    want.move = 1;
+    want.mx = x;
+    want.my = y;
+    want.speed = speed;
+}
+
+static int64_t isqrt64(int64_t v)
+{
+    int64_t r = 0, b = (int64_t) 1 << 62;
+    while (b > v) b >>= 2;
+    while (b)
+    {
+        if (v >= r + b) { v -= r + b; r = (r >> 1) + b; }
+        else r >>= 1;
+        b >>= 2;
+    }
+    return r;
+}
+
+// does the segment (ax,ay)-(bx,by) cross the portal, keeping a marine's width
+// (16 units) clear of its ends?
+static int crosses(fixed_t ax, fixed_t ay, fixed_t bx, fixed_t by, port_t *q)
+{
+    int64_t px = q->x1, py = q->y1, qx = q->x2, qy = q->y2, len;
+    int64_t dx = qx - px, dy = qy - py, d1, d2, e1, e2;
+    int64_t Ax = ax >> FRACBITS, Ay = ay >> FRACBITS, Bx = bx >> FRACBITS, By = by >> FRACBITS;
+
+    len = isqrt64(dx * dx + dy * dy);
+    if (len <= 32)
+        return 0;
+    // shrink the portal by 16 units at each end
+    px += dx * 16 / len; py += dy * 16 / len;
+    qx -= dx * 16 / len; qy -= dy * 16 / len;
+    dx = qx - px; dy = qy - py;
+    d1 = dx * (Ay - py) - dy * (Ax - px);
+    d2 = dx * (By - py) - dy * (Bx - px);
+    e1 = (Bx - Ax) * (py - Ay) - (By - Ay) * (px - Ax);
+    e2 = (Bx - Ax) * (qy - Ay) - (By - Ay) * (qx - Ax);
+    return ((d1 <= 0 && d2 >= 0) || (d1 >= 0 && d2 <= 0)) && ((e1 <= 0 && e2 >= 0) || (e1 >= 0 && e2 <= 0));
+}
+
+// The carrot: the farthest point along the route it can walk to in a straight
+// line - through every portal on the way, not just towards the next one - so it
+// cuts corners where the rooms allow, and its aim slides instead of jumping.
+static void carrot(mobj_t *mo, int g, fixed_t *x, fixed_t *y)
+{
+    int route[24], n = 0, c = g, k, j, best = 0;
+
+    while (prevc[c] >= 0)
+    {
+        if (n == 24)
+        {
+            memmove(route, route + 1, sizeof(int) * 23);
+            n = 23;
+        }
+        route[n++] = prevp[c];       // goal to here
+        c = prevc[c];
+    }
+    // route[n-1] is the first step
+    step_point(route[n - 1], x, y);
+    for (k = 1; k < 8 && k < n; k++)
+    {
+        fixed_t tx, ty;
+        int p = route[n - 1 - k], ok = 1;
+        if (p < 0 || route[n - k] < 0)
+            break;                   // a teleporter: no straight line through it
+        step_point(p, &tx, &ty);
+        for (j = 0; j < k && ok; j++)
+            ok = crosses(mo->x, mo->y, tx, ty, &ports[route[n - 1 - j]]);
+        if (!ok)
+            break;
+        best = k;
+        *x = tx;
+        *y = ty;
+    }
+    // standing right at the first step and nothing further in a straight line
+    // (a teleporter next, say): aim at the step after it, so it crosses
+    if (best == 0 && n >= 2 && P_AproxDistance(*x - mo->x, *y - mo->y) < 48 * FRACUNIT)
+        step_point(route[n - 2], x, y);
+}
+
+// A screen worth a look: in front of it, ahead of the marine, near, reachable,
+// and not looked at in the last ten seconds.
+static int screen_ahead(mobj_t *mo, fixed_t gx, fixed_t gy)
+{
+    int i;
+    angle_t go = R_PointToAngle2(mo->x, mo->y, gx, gy);
+
+    for (i = 0; i < nscr; i++)
+    {
+        fixed_t d = P_AproxDistance(scr[i].cx - mo->x, scr[i].cy - mo->y);
+        int32_t off = (int32_t) (R_PointToAngle2(mo->x, mo->y, scr[i].cx, scr[i].cy) - go);
+        if (leveltime - nb.glanced[i] < 350 || d > 352 * FRACUNIT || d < 96 * FRACUNIT)
+            continue;
+        if (P_PointOnLineSide(mo->x, mo->y, &lines[scr[i].line]) != 0)
+            continue;
+        if (abs((int) ((int64_t) off * 180 / 0x80000000LL)) > 75)
+            continue;
+        if (scr[i].cell < 0 || dist[scr[i].cell] == INT_MAX
+            || dist[scr[i].cell] > (d >> FRACBITS) * 13 / 10 + 64)
+            continue;                // walls in between
+        return i;
+    }
+    return -1;
 }
 
 // ---------------------------------------------------------------- choosing
@@ -655,6 +823,7 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
     int here, deg, p1, p2, g;
 
     memset(cmd, 0, sizeof(*cmd));
+    memset(&want, 0, sizeof(want));
     *k = 0;
     if (gamestate != GS_LEVEL)
         return NAVEV_EXIT;
@@ -684,8 +853,9 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
             nb.fight_t = 0;
             nb.calm_t = 350;
         }
-        cmd->angleturn = turn_to(mo, target->x, target->y, &deg);
-        if (deg < 4)
+        turn_to(mo, target->x, target->y, &deg);
+        want.cap = 1600;            // aiming is quicker than looking around
+        if (deg < 5)
             cmd->buttons |= BT_ATTACK;
         nb.best_t = 0;          // fighting is not being stuck
         return NAVEV_NONE;
@@ -702,17 +872,14 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
 
     if (nb.doubt > 0)
     {
-        // hesitate: look toward one option, then the other
+        // hesitate: a slow look down one way, then down the other
         int which = nb.doubt > DOUBT_TICS / 2 ? 0 : 1, c = goal_cell(nb.opt[which]);
-        if (c >= 0 && c != here)
+        if (c >= 0 && c != here && prevc[c] >= 0)
         {
             fixed_t x, y;
-            first_steps(c, &p1, &p2);
-            if (p1 != -1)
-            {
-                step_point(p1, &x, &y);
-                cmd->angleturn = turn_to(mo, x, y, &deg);
-            }
+            carrot(mo, c, &x, &y);
+            turn_to(mo, x, y, &deg);
+            want.cap = 480;
         }
         if (--nb.doubt == 0)
         {
@@ -812,8 +979,8 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
                     fy = ey + FixedMul(FixedDiv(oy, ol), 40 * FRACUNIT)
                             + FixedMul(FixedDiv(ny, nl), 40 * FRACUNIT);
                 }
-                cmd->angleturn = turn_to(mo, fx, fy, &deg);
-                cmd->forwardmove = deg < 30 ? 0x19 : deg < 60 ? 0x10 : 0;
+                turn_to(mo, fx, fy, &deg);
+                move_to(fx, fy, WALK);
                 if (P_AproxDistance(fx - mo->x, fy - mo->y) > 12 * FRACUNIT)
                 {
                     if (++nb.using > 175)      // five seconds and it cannot get there
@@ -824,7 +991,7 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
                     return NAVEV_NONE;
                 }
             }
-            cmd->angleturn = turn_to(mo, sx, sy, &deg);
+            turn_to(mo, sx, sy, &deg);
             if (dd < 60 * FRACUNIT && deg < 15 && (leveltime & 3) == 0)
                 cmd->buttons |= BT_USE;
             // pressed: the line changed (a once-only switch loses its special)
@@ -876,8 +1043,8 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
 
         if (p1 <= -2)               // a teleporter: walk straight through its line
         {
-            cmd->angleturn = turn_to(mo, tx, ty, &deg);
-            cmd->forwardmove = deg < 30 ? 0x32 : deg < 60 ? 0x19 : 0;
+            turn_to(mo, tx, ty, &deg);
+            move_to(tx, ty, RUN);
             return NAVEV_NONE;
         }
         q = &ports[p1];
@@ -893,13 +1060,13 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
 
             if (lift >= 0)
             {
-                fixed_t ux = q->mx * FRACUNIT, uy = q->my * FRACUNIT, best = 96 * FRACUNIT;
+                fixed_t ux = q->mx * FRACUNIT, uy = q->my * FRACUNIT, best = 512 * FRACUNIT;
                 int call = 0;
 
-                // the nearest switch that calls this lift, within reach (often its
-                // own face, which is the very line between here and the lift)
+                // the nearest switch that calls this lift (often its own face,
+                // the very line between here and the lift): walk up to it
                 for (i = 0; i < nsw; i++)
-                    if (sw[i].tag == sectors[lift].tag)
+                    if (sw[i].tag == sectors[lift].tag && sw[i].cell >= 0 && dist[sw[i].cell] != INT_MAX)
                     {
                         fixed_t d = P_AproxDistance(sw[i].x * FRACUNIT - mo->x, sw[i].y * FRACUNIT - mo->y);
                         if (d < best)
@@ -911,13 +1078,18 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
                         }
                     }
                 if (call && best > 48 * FRACUNIT && lift == sb)
-                    cmd->forwardmove = 0x10;   // step up to it
-                cmd->angleturn = turn_to(mo, ux, uy, &deg);
-                if (call && lift == sb && best < 62 * FRACUNIT && (leveltime & 7) == 0)
+                    move_to(ux, uy, best > 128 * FRACUNIT ? WALK : SLOW);
+                turn_to(mo, ux, uy, &deg);
+                if (call && lift == sb && best < 62 * FRACUNIT && deg < 20 && (leveltime & 7) == 0)
                     cmd->buttons |= BT_USE;
                 nb.best_t = 0;
                 if (++nb.wait_t > 350)          // ten seconds: it is not coming
                 {
+                    // ...and cannot be made to come from here: route around it
+                    // for a minute (a lift whose switches face the other way)
+                    nb.noway[nb.noway_i] = (int) (q - ports) + 1;
+                    nb.noway_until[nb.noway_i] = leveltime + 2100;
+                    nb.noway_i = (nb.noway_i + 1) & 7;
                     nb.wait_t = 0;
                     give_up();
                 }
@@ -926,10 +1098,7 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
         }
         nb.wait_t = 0;
 
-        // look one step ahead once the next is close: smoother corners
-        if (p2 != -1 && P_AproxDistance(tx - mo->x, ty - mo->y) < 48 * FRACUNIT)
-            step_point(p2, &tx, &ty);
-        cmd->angleturn = turn_to(mo, tx, ty, &deg);
+        carrot(mo, g, &tx, &ty);
 
         // A closed door ahead - up to three steps along the route, because doors
         // sit in recesses narrower than the marine (a door frame is often 16
@@ -963,9 +1132,9 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
                 dd = P_AproxDistance(d->mx * FRACUNIT - mo->x, d->my * FRACUNIT - mo->y);
                 if (d->line >= 0 && dc >= 0 && dd < 112 * FRACUNIT)
                 {
-                    cmd->angleturn = turn_to(mo, d->mx * FRACUNIT, d->my * FRACUNIT, &deg);
-                    if (dd > 36 * FRACUNIT && deg < 20)
-                        cmd->forwardmove = 0x10;
+                    turn_to(mo, d->mx * FRACUNIT, d->my * FRACUNIT, &deg);
+                    if (dd > 36 * FRACUNIT)
+                        move_to(d->mx * FRACUNIT, d->my * FRACUNIT, SLOW);
                     // only when the door is at rest: using a door that is already
                     // moving makes Doom close it again
                     if (dd < 62 * FRACUNIT && (leveltime & 3) == 0 && !sectors[cells[dc].sector].specialdata)
@@ -974,10 +1143,84 @@ static int think_inner(ticcmd_t *cmd, mobj_t *target, int *k)
                 }
             }
         }
-        // turn in place when the way is well off to the side: no orbiting
-        cmd->forwardmove = deg < 30 ? 0x32 : deg < 60 ? 0x19 : 0;
+        // Walk on; look where it is going - or, passing a screen, at the screen
+        // for a moment, walking slower. It stops looking once the screen falls
+        // behind.
+        if (nb.glance_t > 0 && nb.glance >= 0)
+        {
+            int32_t off = (int32_t) (R_PointToAngle2(mo->x, mo->y, scr[nb.glance].cx, scr[nb.glance].cy)
+                                     - R_PointToAngle2(mo->x, mo->y, tx, ty));
+            if (abs((int) ((int64_t) off * 180 / 0x80000000LL)) > 110)
+                nb.glance_t = 0;
+        }
+        if (nb.glance_t == 0)
+        {
+            int sc = screen_ahead(mo, tx, ty);
+            if (sc >= 0)
+            {
+                nb.glance = sc;
+                nb.glance_t = 100;
+                nb.glanced[sc] = leveltime;
+            }
+        }
+        if (nb.glance_t > 0)
+        {
+            // it stops for a second to look - its other self is on that screen -
+            // then walks on slowly, still looking
+            nb.glance_t--;
+            turn_to(mo, scr[nb.glance].cx, scr[nb.glance].cy, &deg);
+            if (nb.glance_t < 65)
+                move_to(tx, ty, SLOW);
+            nb.best_t = 0;
+        }
+        else
+        {
+            turn_to(mo, tx, ty, &deg);
+            move_to(tx, ty, RUN);
+        }
     }
     return NAVEV_NONE;
+}
+
+// The motor: what it wants, as Doom's inputs. The view turns towards where it
+// looks, easing in and out (a mouse, not arrow keys); the body walks towards
+// where it goes, forward and sideways at once, whatever the view is doing.
+static void motor(ticcmd_t *cmd, mobj_t *mo)
+{
+    int turn, cap = want.cap ? want.cap : 1100, acc = want.cap > 1280 ? 360 : 200;
+
+    if (want.look)
+    {
+        int delta = (int) ((int32_t) (R_PointToAngle2(mo->x, mo->y, want.lx, want.ly) - mo->angle) >> 16);
+        turn = delta / 3;
+        if (turn > cap) turn = cap;
+        if (turn < -cap) turn = -cap;
+        if (turn > nb.turnv + acc) turn = nb.turnv + acc;
+        if (turn < nb.turnv - acc) turn = nb.turnv - acc;
+        if ((delta >= 0 && turn > delta) || (delta <= 0 && turn < delta))
+            turn = delta;           // never past it
+    }
+    else
+        turn = nb.turnv * 2 / 3;    // coast to a stop
+    nb.turnv = turn;
+    cmd->angleturn = (short) turn;
+
+    if (want.move)
+    {
+        angle_t facing = mo->angle + ((angle_t) turn << 16);
+        angle_t rel = R_PointToAngle2(mo->x, mo->y, want.mx, want.my) - facing;
+        int f = (want.speed * finecosine[rel >> ANGLETOFINESHIFT]) >> FRACBITS;
+        int sd = -((want.speed * finesine[rel >> ANGLETOFINESHIFT]) >> FRACBITS);
+
+        sd = sd * 4 / 5;            // Doom's sidestep is slower than its run
+        if (want.speed < RUN && P_AproxDistance(want.mx - mo->x, want.my - mo->y) < 32 * FRACUNIT)
+        {
+            f /= 2;                 // arrive gently at a switch or a door
+            sd /= 2;
+        }
+        cmd->forwardmove = (signed char) f;
+        cmd->sidemove = (signed char) sd;
+    }
 }
 
 // The brain, for the collapse: where it lives (the same address in every
@@ -1025,22 +1268,34 @@ uint32_t Nav_Hash(uint32_t h)
     return h;
 }
 
-// Walls are in the navmesh; trees, pillars and barrels are not. When it is trying
-// to walk and has not moved, it sidesteps - to one side for a second, then the
-// other - until it slides past whatever is in the way.
+// One tic: decide, then move. Walls are in the navmesh; trees, pillars and
+// barrels are not. When it is trying to walk and has not moved, it adds a
+// sidestep - to one side for a second, then the other - until it slides past.
 int Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k)
 {
     int ev = think_inner(cmd, target, k);
     mobj_t *mo = players[0].mo;
 
-    if (ev != NAVEV_NONE || !mo || gamestate != GS_LEVEL)
+    if (ev == NAVEV_DEAD || ev == NAVEV_EXIT || !mo || gamestate != GS_LEVEL)
         return ev;
-    if (cmd->forwardmove > 0 && P_AproxDistance(mo->x - nb.lastx, mo->y - nb.lasty) < FRACUNIT)
+    motor(cmd, mo);
+    if ((leveltime % 500) == 0)
+        NAVLOG("tic %d STATE at %d,%d goal %d target %d calm %d fight %d glance %d wait %d best_t %d move %d (%d,%d) look %d fwd %d side %d turn %d doubt %d\n",
+               leveltime, mo->x >> FRACBITS, mo->y >> FRACBITS, nb.goal, target != NULL, nb.calm_t, nb.fight_t,
+               nb.glance_t, nb.wait_t, nb.best_t, want.move, want.mx >> FRACBITS, want.my >> FRACBITS, want.look,
+               cmd->forwardmove, cmd->sidemove, cmd->angleturn, nb.doubt);
+    if (ev != NAVEV_NONE)
+        return ev;
+    if (want.move && (cmd->forwardmove || cmd->sidemove)
+        && P_AproxDistance(mo->x - nb.lastx, mo->y - nb.lasty) < FRACUNIT)
         nb.blocked_t++;
     else if (nb.blocked_t > 0)
         nb.blocked_t--;
     if (nb.blocked_t > 6)
-        cmd->sidemove = ((nb.blocked_t / 35) & 1) ? -0x28 : 0x28;
+    {
+        int side = cmd->sidemove + (((nb.blocked_t / 35) & 1) ? -0x28 : 0x28);
+        cmd->sidemove = (signed char) (side > 0x28 ? 0x28 : side < -0x28 ? -0x28 : side);
+    }
     nb.lastx = mo->x;
     nb.lasty = mo->y;
     return ev;

@@ -162,8 +162,9 @@ It plays the level the way a player does:
 Goals are rooms it has not seen and switches it has not pressed.
 
 - **Doubt forks it.** When the two best goals are about as near as each other but
-  lie in different directions, the bot hesitates for 24 tics (it looks one way,
-  then the other), and then the universe forks, one timeline per choice.
+  lie in different directions, the bot hesitates for 40 tics (a slow look down
+  one way, then down the other), and then the universe forks, one timeline per
+  choice.
 - **It knows it diverged.** Each copy remembers which way it went and leaves the
   other goal to its other self. Its memory is part of its process, so `fork()`
   copies the brain with the world. It is also part of the equivalence: two
@@ -172,7 +173,17 @@ Goals are rooms it has not seen and switches it has not pressed.
   same address in every timeline. The ancestor reads every sibling's memory and
   the survivor inherits it: it remembers rooms it never walked through.
 
-Three things the real level taught it, each found by a timeline that got stuck:
+**How it moves.** Each tic the bot decides where to go and where to look; one
+motor turns that into Doom's inputs. The body walks towards where it is going,
+forward and sideways at once (Doom lets a player strafe), so it never stops to
+turn. The view turns towards where it looks, easing in and out like a mouse.
+Where it goes is a carrot: the farthest point along its route that it can reach
+in a straight line through every portal on the way, so it cuts corners where the
+rooms allow and its aim slides instead of jumping. Passing a screen (below), it
+stops for a second to look at it, then walks on slowly, still looking. All of
+this state is in the bot's memory, so it is hashed and forked with the world.
+
+Things the real level taught it, each found by a timeline that got stuck:
 
 - **Cracks:** the exit room is cut off from the rest of the level by a gap 8 units
   wide and 384 deep. A 32-unit marine steps over it. To a planner going by cell
@@ -182,22 +193,26 @@ Three things the real level taught it, each found by a timeline that got stuck:
 - **Decorations:** trees and pillars are solid but not in the navmesh. When the
   marine tries to walk and does not move, it sidesteps.
 - **Door toggling,** described above.
+- **Lifts that face the other way:** a marine on top of a raised lift whose
+  switches can only be used from below waits for a lift that never comes. After
+  ten seconds it remembers that this way is closed for a minute, and routes
+  around it.
 
 Measured at skill 3, with at most 32 timelines (`-mvmax 32`):
 
 | run | timelines | finished the level | died | first exit |
 |---|---|---|---|---|
-| one marine, never forking | 1 | 1 | 0 | tic 7394 |
-| tree | 75 | 62 | 13 | tic 8061 |
-| tree, collapse at tic 4000 | 78 | 34 | 13 | tic 6753 |
+| one marine, never forking | 1 | 1 | 0 | tic 7269 |
+| tree | 52 | 50 | 2 | tic 7221 |
+| tree, collapse at tic 4000 | 89 | 56 | 2 | tic 7089 |
 
-The tree alone is slower to the first exit than the lone marine: every doubt costs
-a hesitation, and each timeline leaves half its options to its siblings. The
-collapse turns that around. 32 universes become one, with 589 memory reads; the
-survivor inherits 16 rooms it had never been in and skips them, and the first
-timeline out reaches the exit 641 tics (18 seconds) before the lone marine. No
-timeline is left stuck in any of the three runs. Deterministic. The merge audit
-passes; no merge happens, as expected on a real level.
+With the map's screens in place (the bot glances at them, so they change the
+run). The tree reaches the exit a little before the lone marine; with the
+collapse, 32 universes become one (589 memory reads), the survivor inherits 11
+rooms it had never been in, and the first timeline out is 180 tics (5 seconds)
+ahead of the lone marine. No timeline is left stuck in any of the three runs.
+Deterministic. The merge audit passes; no merge happens, as expected on a real
+level.
 
 ```sh
 python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
@@ -224,7 +239,7 @@ worlds in frame:
   curve so neighbours in memory are neighbours on screen. Point at a square to
   read what lives there.
 - **The peel:** at the first fork, each page a world writes leaves the slab and
-  flies to that world's marine. 10 pages in the fork's own tic, 62 in the next
+  flies to that world's marine. 9 pages in the fork's own tic, 57 in the next
   (the clock, the random index, the marine, the bot's memory, and the level's
   lines, which Doom stamps during sight checks), then one now and then.
 - **The river** is physical memory over time: a band every world shares, and one
@@ -245,12 +260,12 @@ traced runs.
 - **Equal worlds, separate pages.** On the diamond, universes 0 and 2 hash equal
   from tic 102 (the same teleporter pad, the same tic). The kernel still keeps
   both copies; the merge at the next checkpoint (tic 136) frees 31 pages.
-- **32 universes in 26 MB**, at most 6,762 physical pages, where 32 copies would
-  take 517 MB. About 84 pages per extra universe. Just before the collapse, 4,050
-  of a universe's 4,136 pages exist once, shared by all 32; 86 differ, 75 of them
+- **32 universes in 27 MB**, at most 6,798 physical pages, where 32 copies would
+  take 518 MB. About 85 pages per extra universe. Just before the collapse, 4,059
+  of a universe's 4,145 pages exist once, shared by all 32; 86 differ, 81 of them
   in 32 versions.
 - **The collapse** reads 589 objects across 31 universes at the same addresses, in
-  9 ms. Memory drops from 6,750 pages to 4,138.
+  9 ms. Memory drops from 6,798 pages to 4,146.
 
 **Reading can copy.** The first tracer read pages with `process_vm_readv`, the
 call the collapse uses. Since Linux 5.19 it pins what it reads, and the kernel
@@ -277,30 +292,45 @@ ffmpeg) instead of opening a window. `media/highlights.mp4` is a 31-second cut
 of the MAP01 run with a collapse.
 
 Every timeline draws its own frame, in its own process, into shared memory; the
-coordinator only shows it. Only the timeline being watched and its twin draw
-(two renders a tic), so the multiverse runs at 35 tics a second while it is
-being watched.
+coordinator only shows it. Only the timeline being watched, its twin, and up to
+three scouts (below) draw, so the multiverse runs at 35 tics a second while it
+is being watched.
 
 - **The automap** (Tab) shows the other timelines' marines. White: this one.
   Green: its twin, the timeline it last forked from or into. Grey: the others.
   A blue cross: one that died. The rooms shown are the ones this marine's bot
   remembers, so at a collapse the survivor's map fills in with every room its
   other selves walked through.
-- **Screens** on four walls show the twin's view, live, status bar included.
-  Static once the twin has died, its last frame once it has left the level,
-  black once it has merged or collapsed away. The twin's own screens show this
-  world one tic late: the two universes look at each other.
-  `tools/screens.py` chooses the walls from a recorded run: one-storey walls
-  that marines face from within 700 units with nothing in between, scored over
-  every timeline, at least 640 units apart. It paints them with a texture the
-  map never uses (`BIGDOOR2` on MAP01) and names it in an `MVSCREEN` lump;
-  `R_GetColumn` hands that texture's columns to the demo, which fills them from
-  the twin's frame. Doom repeats a wall texture every 128 rows, so only walls
-  up to one storey high qualify.
-- **The director** follows timeline 0. When the followed world ends it moves to
-  the twin, or the nearest living ancestor; at a collapse, to the survivor. It
-  opens the automap for three seconds every thirty, and around the collapse.
-  Captions name forks, deaths, exits and the first screen sighting.
+- **Screens** on six walls show the twin's view, live, status bar included:
+  glowing rectangles drawn over the wall, column by column, in perspective (a
+  hook in the wall renderer, `R_RenderSegLoop`, asks the demo for each column of
+  a wall that carries one). Static once the twin has died, its last frame once it
+  has left the level, black once it has merged or collapsed away. The twin's own
+  screens show this world one tic late: the two universes look at each other.
+  `tools/screens.py` chooses the walls from a recorded run: one-sided walls that
+  marines face from 128 to 600 units away with nothing in between, counted over
+  every timeline and eight times over during the hesitation before a fork, at
+  least 512 units apart. A screen is up to 160 units wide, 5/8 as high (a Doom
+  frame's proportions on screen). They go in an `MVSCREEN` lump; the map's own
+  textures are untouched.
+- **The bot looks at them.** A screen ahead, within 350 units, that it has not
+  looked at for ten seconds: it stops for a second to look, then walks on slowly,
+  still looking (1.5 s more). Its other self is on that screen.
+- **The director** starts on timeline 0. A shot lasts at least four seconds.
+  While the watched marine has a screen in view it stays; otherwise it cuts to
+  another timeline that has one. Geometry (position, facing, solid walls) names
+  up to three candidates; each draws one frame, and the renderer counts how many
+  screen pixels it really drew (closed doors and steps hide screens that the
+  geometry cannot know about). The best one, if at least 2,500 pixels, gets the
+  cut. When the followed world ends it moves to the twin, or the nearest living
+  ancestor; at a collapse, to the survivor. It opens the automap for three
+  seconds every thirty (not during a screen shot), and around the collapse.
+  Captions name forks, deaths, exits and screen shots. On the MAP01 run, screens
+  are on view for about 90 seconds of the 4 minutes.
+- `-mvdirlog FILE` logs what the director showed, tic by tic, with the screen
+  pixels on view; `tools/cut_highlights.py` cuts a reel from it: the first fork,
+  the first automap, the six shots where a screen gets biggest, the collapse, a
+  watched marine leaving the level.
 
 Keys: Tab automap, left/right another timeline, A back to the director, Esc
 quit.
@@ -308,15 +338,20 @@ quit.
 Drawing changes nothing the game runs on. `NetUpdate`, the one renderer call
 that reaches game input, is off (`singletics`), and nothing the renderer writes
 is in the equivalence hash. Measured: the MAP01 run's events are byte-identical
-with and without the screens in the map, and with and without drawing.
+with and without drawing. (The screens themselves do change the run: the bot
+looks at them.)
 
 ```sh
 python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
 build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
     -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout run
-python3 tools/screens.py freedoom2.wad maps/fd2map01.wad run
+python3 tools/screens.py maps/fd2map01.wad run
 build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
     -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvdemo
+
+# or record, and cut a reel
+build/src/chocolate-doom ... -mvcollapse 4000 -mvout rec -mvrecord full.mp4 -mvdirlog dir.log
+python3 tools/cut_highlights.py full.mp4 dir.log rec highlights.mp4
 ```
 
 ## Viewer
@@ -349,8 +384,9 @@ Doom 2 IWAD works.
 - `src/doom/mv_tree.c`: the waypoint bot, the exact equivalence, the lockstep fork/merge/collapse runner
 - `src/doom/mv_trace.c`: the kernel-level tracer (`-mvtrace`)
 - `src/doom/mv_demo.c`: watching from inside (`-mvdemo`, `-mvrecord`): frames in shared memory, screens, automap marines, the director
-- `src/doom/am_map.c`, `src/doom/r_data.c`: the two hooks it needs (marines on the automap, the screen texture)
+- `src/doom/am_map.c`, `src/doom/r_segs.c`: the two hooks it needs (marines on the automap, screens on walls)
 - `tools/screens.py`: chooses the walls for the screens from a recorded run
+- `tools/cut_highlights.py`: a highlight reel from a recording and the director's log
 - `src/doom/mv_nav.c`: the real-map bot (navmesh, doors, lifts, switches, teleporters, exit, doubt, memory)
 - `tools/navmesh.py`: an existing map's navmesh, from GL nodes
 - `tools/mkmap.py`: rooms, things and the bot's route into a vanilla map

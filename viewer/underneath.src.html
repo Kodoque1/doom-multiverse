@@ -218,7 +218,11 @@ const ownOf = (r, s) => { const k = r[1].indexOf(s); return k < 0 ? 0 : r[2][k];
 const SLOTS = Object.keys(LV.tracks).map(Number).sort((a, b) => a - b);
 const [KT, SURV] = LV.events.collapse;
 const GONE = SLOTS.filter(s => s !== SURV && lastOf(LV, s)[3] >= KT - LV.every && lastOf(LV, s)[3] <= KT);
-const FORK2 = LV.events.fork[1][0];                // the second fork: until then, two worlds
+const FORK1 = LV.events.fork[0][0], FORK2 = LV.events.fork[1][0];   // until the second fork, two worlds
+// pages each world gets of its own in the first tics after the first fork, and
+// what a world owns on average just before the collapse
+const COPIES = [0, 1].map(k => (MEM.priv["0"] || []).filter(([g, t]) => t === FORK1 + k).length);
+const OWN = (() => { const r = row(MEM.own, KT - 10); return Math.round(r[2].reduce((a, b) => a + b, 0) / r[2].length); })();
 // When each page first became one world's own. A tic's copies are spread across it.
 const PRIV = {};
 for (const s in MEM.priv) {
@@ -398,7 +402,7 @@ function drawLevel(T, o = {}) {
   for (const [s, w] of live) {
     const side = s % 2 ? -1 : 1, blue = s === SURV && T >= KT && T < KT + 45;
     // two worlds in one spot are drawn a hair apart
-    const p = standee(camL, w, blue ? C.read : C.ink, few ? 4.5 : 2.8, twins ? side * 6 * (1 - ease((T - 25) / 8)) : 0);
+    const p = standee(camL, w, blue ? C.read : C.ink, few ? 4.5 : 2.8, twins ? side * 6 * (1 - ease((T - FORK1 - 1) / 8)) : 0);
     if (o.thread && o.slab) { g.strokeStyle = C.ink; g.globalAlpha = 0.3; g.lineWidth = 1; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(SLAB.x, SLAB.y + SLAB.h * (side > 0 ? 0.56 : 0.44)); g.stroke(); g.globalAlpha = 1; }
     if (peel && PRIV[s]) {
       const list = PRIV[s];
@@ -463,13 +467,13 @@ const scenes = [
 {
   title: "fork(): nothing copied",
   detail: "Two worlds, one memory. " + MEM.fork_ms[0] + " ms.",
-  dur: 2.2, T: t => Math.min(23.02, 12 + t * 6), minExt: 1300, river: true,
+  dur: 2.2, T: t => Math.min(FORK1 - 0.98, FORK1 - 12 + t * 6), minExt: 1300, river: true,
   draw(T) { drawLevel(T, {slab: true, thread: T >= 23, noFlash: true}); }
 },
 {
   title: "A write copies one page",
-  detail: "10 pages in the first tic, 62 in the next. Then a trickle.",
-  dur: 13, T: t => t < 5.5 ? 23.02 + t * 0.56 : lerp(26.1, FORK2 - 4, ease((t - 5.5) / 7.5)), minExt: 1300, river: true,
+  detail: COPIES[0] + " pages in the first tic, " + COPIES[1] + " in the next. Then a trickle.",
+  dur: 13, T: t => t < 5.5 ? FORK1 - 0.98 + t * 0.56 : lerp(FORK1 + 2.1, FORK2 - 4, ease((t - 5.5) / 7.5)), minExt: 1300, river: true,
   draw(T) { drawLevel(T, {slab: true}); }
 },
 {
@@ -525,8 +529,8 @@ const scenes = [
   }
 },
 {
-  title: "A world: 84 pages",
-  detail: "78 worlds played this level. First out: tic " + fmt(LV.events.exit[0][0]) + ". Drag the river.",
+  title: "A world: " + OWN + " pages",
+  detail: SLOTS.length + " worlds played this level. First out: tic " + fmt(LV.events.exit[0][0]) + ". Drag the river.",
   dur: 12, T: sweep(KT + 45, LV.end, 9.5), minExt: 1700, river: true,
   trail: t => ({T, window: 420 + 12000 * ease((t - 9.5) / 2), fade: true, alpha: 0.5, width: 1.5}),
   draw(T) { drawLevel(T, {slab: true}); }
