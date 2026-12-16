@@ -213,9 +213,9 @@ to do, what it can and cannot reach.
 `-mvtrace PREFIX` records, beside the run's own logs, the physical frame behind
 every writable page of every universe (from `/proc/PID/pagemap`), the pages one
 universe writes each tic (by hashing them), page faults and time per tic, and the
-cost of each fork and collapse. `tools/export_trace.py` and
-`tools/build_underneath.py` turn two traced runs into `viewer/underneath.html`, a
-step-by-step presentation of what follows.
+cost of each fork and collapse. `tools/export_trace.py`, `tools/export_paths.py` and `tools/build_underneath.py`
+turn two traced runs into `viewer/underneath.html`: the marines on their real
+paths, each carrying the pages its world alone owns.
 
 - **A universe is ~4,000 pages.** One headless Doom can write 3,908 pages on the
   test map (15 MB) and 4,136 on MAP01.
@@ -248,7 +248,9 @@ build/src/chocolate-doom ... -file maps/diamond.wad -warp 1 -skill 4 -multiverse
     -mvrun 400 -mvout dia -mvtrace dia -mvtraceevery 1 -mvtracewrites
 build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multiverse -mvmode tree \
     -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout m01 -mvtrace m01 -mvtracewrites
-python3 tools/export_trace.py dia m01 > trace.json && python3 tools/build_underneath.py trace.json
+python3 tools/export_trace.py dia m01 > trace.json
+python3 tools/export_paths.py maps/diamond.wad dia maps/fd2map01.wad m01 > paths.json
+python3 tools/build_underneath.py trace.json paths.json
 ```
 
 ## Viewer
