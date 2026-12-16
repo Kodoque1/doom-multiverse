@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""export_stage.py - everything viewer/underneath.html shows, from two traced runs.
+
+    export_stage.py LEVEL.wad LEVEL_PREFIX SMALL.wad SMALL_PREFIX > stage.json
+
+LEVEL_PREFIX: a real-level run traced with
+    -mvtrace P -mvtraceevery 35 -mvtracedense 400 -mvtracewrites   (and -mvcollapse TIC)
+SMALL_PREFIX: the diamond run traced every tic with writes (a fork into three, an exact merge).
+
+Out: the level as 3D geometry (floors of convex cells at their height, cut-away
+walls, step risers), every marine's path with its height, each world's own pages
+over time, and the world's memory page by page: what lives in each page, which
+pages a tic writes, and when each page is first copied for each world.
+"""
+import csv
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+from collections import defaultdict
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from navmesh import read_wad, write_wad, MAP_LUMPS    # noqa: E402
+from export_trace import load, kind_of, page_of        # noqa: E402
+
+CUT = 40          # one-sided walls are cut to this height: a dollhouse
+
+
+def geometry(wad):
+    lumps = read_wad(wad)
+    names = [n for n, _ in lumps]
+    i = next(k for k, n in enumerate(names) if n.startswith("MAP") or (n[0] == "E" and n[2] == "M"))
+    entries = [lumps[i]] + [l for l in lumps[i + 1:i + 11] if l[0] in MAP_LUMPS]
+    with tempfile.TemporaryDirectory() as td:
+        raw, built = os.path.join(td, "raw.wad"), os.path.join(td, "built.wad")
+        write_wad(raw, entries)
+        subprocess.run(["zdbsp", "-G", "-E", "-t", "-o", built, raw], check=True, stdout=subprocess.DEVNULL)
+        L = dict(read_wad(built))
+    verts = [struct.unpack_from("<hh", L["VERTEXES"], 4 * k) for k in range(len(L["VERTEXES"]) // 4)]
+    lines = [struct.unpack_from("<HHhhhHH", L["LINEDEFS"], 14 * k) for k in range(len(L["LINEDEFS"]) // 14)]
+    sides = [struct.unpack_from("<hh8s8s8sh", L["SIDEDEFS"], 30 * k) for k in range(len(L["SIDEDEFS"]) // 30)]
+    secs = [struct.unpack_from("<hh8s8shhh", L["SECTORS"], 26 * k) for k in range(len(L["SECTORS"]) // 26)]
+    gv = L["GL_VERT"]
+    glverts = [(x / 65536.0, y / 65536.0) for x, y in
+               (struct.unpack_from("<ii", gv, 4 + 8 * k) for k in range((len(gv) - 4) // 8))]
+    vert = lambda v: glverts[v & 0x7FFF] if v & 0x8000 else verts[v]
+    segs = [struct.unpack_from("<HHHHH", L["GL_SEGS"], 10 * k) for k in range(len(L["GL_SEGS"]) // 10)]
+    ssect = [struct.unpack_from("<HH", L["GL_SSECT"], 4 * k) for k in range(len(L["GL_SSECT"]) // 4)]
+    cells = []
+    for count, first in ssect:
+        sec = -1
+        for s in range(first, first + count):
+            v1, v2, line, side, partner = segs[s]
+            if line != 0xFFFF:
+                sec = sides[lines[line][5 + side]][5]
+                break
+        if sec >= 0 and count >= 3:
+            cells.append((secs[sec][0], [vert(segs[s][0]) for s in range(first, first + count)]))
+    floors, walls = [], []
+    for z, pts in cells:
+        floors += [z, len(pts)] + [round(c) for p in pts for c in p]
+    for v1, v2, flags, special, tag, s1, s2 in lines:
+        (x1, y1), (x2, y2) = verts[v1], verts[v2]
+        if s2 == 0xFFFF:
+            f, c = secs[sides[s1][5]][:2]
+            if c > f:
+                walls += [x1, y1, x2, y2, f, min(c, f + CUT)]
+        else:
+            fa, fb = secs[sides[s1][5]][0], secs[sides[s2][5]][0]
+            if fa != fb:
+                walls += [x1, y1, x2, y2, min(fa, fb), max(fa, fb)]
+    xs = [p[0] for _, pts in cells for p in pts]
+    ys = [p[1] for _, pts in cells for p in pts]
+    zs = [z for z, _ in cells]
+    return {"floors": floors, "walls": walls,
+            "bounds": [round(min(xs)), round(min(ys)), round(max(xs)), round(max(ys)), min(zs), max(zs)]}, cells
+
+
+def heights(cells, xy):
+    """Floor height under each point (points outside every cell keep the last height)."""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    z = np.full(len(xy), np.nan)
+    for fz, pts in cells:
+        p = np.asarray(pts)
+        m = (xy[:, 0] >= p[:, 0].min() - 1) & (xy[:, 0] <= p[:, 0].max() + 1) & \
+            (xy[:, 1] >= p[:, 1].min() - 1) & (xy[:, 1] <= p[:, 1].max() + 1) & np.isnan(z)
+        if not m.any():
+            continue
+        q = xy[m]
+        a, b = p, np.roll(p, -1, axis=0)
+        cr = (b[None, :, 0] - a[None, :, 0]) * (q[:, None, 1] - a[None, :, 1]) - \
+             (b[None, :, 1] - a[None, :, 1]) * (q[:, None, 0] - a[None, :, 0])
+        inside = (cr <= 1e-6).all(1) | (cr >= -1e-6).all(1)
+        idx = np.nonzero(m)[0][inside]
+        z[idx] = fz
+    for i in range(len(z)):                       # fill the gaps
+        if np.isnan(z[i]):
+            z[i] = z[i - 1] if i and not np.isnan(z[i - 1]) else 0
+    return z.astype(int).tolist()
+
+
+def tracks(prefix, cells, every):
+    pos = defaultdict(dict)
+    hashes = defaultdict(dict)
+    first = {}
+    for r in csv.DictReader(open(prefix + ".pos.csv")):
+        t, s = int(r["tic"]), int(r["slot"])
+        hashes[s][t] = r["state"]
+        first.setdefault(s, t)
+        if (t - first[s]) % every == 0:
+            pos[s][t] = (int(r["x"]), int(r["y"]))
+    out = {}
+    for s, d in pos.items():
+        ts = sorted(d)
+        xy = [v for t in ts for v in d[t]]
+        out[str(s)] = {"t0": ts[0], "b": ts[0], "xy": xy, "z": heights(cells, xy)}
+    # a world exists from the tic of its fork, one tic before its first logged position
+    for t, parent, child in events(prefix)["fork"]:
+        if str(child) in out:
+            out[str(child)]["b"] = t - 1
+    return out, hashes
+
+
+def own_pages(fr):
+    p = fr > 0
+    n = fr.shape[0]
+    if n == 1:
+        return np.zeros(1, int)                   # one world: nothing to differ from
+    eq = fr[:, None, :] == fr[None, :, :]
+    eq[np.arange(n), np.arange(n), :] = False
+    return ((~eq.any(1)) & p).sum(1)
+
+
+def versions(fr):
+    """How many distinct copies of each page exist across the worlds."""
+    s = np.sort(fr, axis=0)
+    v = (np.diff(s, axis=0) != 0).sum(0) + 1
+    return v - (s[0] == 0) * (s[-1] > 0)
+
+
+def memory(prefix, dense):
+    NP, rng, S, recs = load(prefix)
+    O = [l.split() for l in open(prefix + ".regions.txt") if l[0] == "O"]
+    A = [l.split() for l in open(prefix + ".regions.txt") if l[0] == "A"]
+    samples = [(t, sl, fr) for t, sl, fr in recs if t >= 0]
+    before = [(t, sl, fr) for t, sl, fr in recs if -1000000 < t < 0]
+    present = np.zeros(NP, bool)
+    for t, sl, fr in samples[:1] + before[:1]:
+        present |= (fr > 0).any(0)
+    pres = np.nonzero(present)[0]
+    gi = np.full(NP, -1)
+    gi[pres] = np.arange(len(pres))
+
+    own, hot = [], []
+    first = {}
+    for t, sl, fr in samples:
+        o = own_pages(fr)
+        phys = int(len(np.unique(fr[fr > 0])))
+        own.append([t, list(sl), o.tolist(), phys, int((fr > 0).sum(1).max())])
+        if t < dense and len(sl) > 1:             # when each page first belongs to one world alone
+            for k, s in enumerate(sl):
+                mine = fr[k]
+                shared = np.zeros(NP, bool)
+                for j in range(len(sl)):
+                    if j != k:
+                        shared |= fr[j] == mine
+                for pg in np.nonzero(~shared & (mine > 0))[0]:
+                    if gi[pg] >= 0:
+                        first.setdefault((s, int(gi[pg])), t)
+        elif t >= dense:
+            v = versions(fr)
+            hot.append([t] + [int(g) for g in gi[np.nonzero(v > 1)[0]] if g >= 0])
+    priv = defaultdict(list)
+    for (s, g), t in first.items():
+        priv[str(s)].append([g, t])
+    for s in priv:
+        priv[s].sort(key=lambda x: (x[1], x[0]))
+
+    # what lives in each page
+    tags = defaultdict(lambda: defaultdict(list))
+    def span(addr, size):
+        a, b = page_of(rng, addr), page_of(rng, addr + size - 1)
+        return [] if a is None else range(a, (b if b is not None else a) + 1)
+    for s in S:
+        nm = {"prndindex": "random index", "leveltime": "clock", "brain": "bot memory"}.get(s[1])
+        if nm:
+            for pg in span(int(s[2], 16), int(s[3])):
+                tags[pg][nm] = [1]
+    for o in O:
+        for pg in span(int(o[2], 16), int(o[3])):
+            tags[pg][o[1]].append(1)
+    for a in A:
+        base, elem, count = int(a[2], 16), int(a[3]), int(a[4])
+        for k in range(count):
+            for pg in span(base + k * elem, elem):
+                tags[pg][a[1]].append(k)
+    ORDER = ["marine", "clock", "random index", "bot memory", "players", "monster", "sectors", "lines", "item", "thing", "sides"]
+    def label(pg):
+        t = tags.get(pg)
+        if not t:
+            return ["program variables", "heap", "libraries"][kind_of(rng, pg)]
+        parts = []
+        for k in ORDER:
+            if k not in t:
+                continue
+            v = t[k]
+            if k in ("sectors", "lines", "sides"):
+                parts.append("%s %d–%d" % (k, min(v), max(v)))
+            elif k in ("monster", "item", "thing"):
+                parts.append("%d %s%s" % (len(v), k, "s" if len(v) > 1 else ""))
+            elif k == "players":
+                parts.append("player state")
+            else:
+                parts.append(k)
+        return " · ".join(parts[:3])
+    labs, lab_ix, lab_of = [], {}, []
+    for pg in pres:
+        l = label(int(pg))
+        if l not in lab_ix:
+            lab_ix[l] = len(labs); labs.append(l)
+        lab_of.append(lab_ix[l])
+    named = [int(int(pg) in tags and any(k in tags[int(pg)] for k in ORDER[:8])) for pg in pres]
+
+    W = [l.split() for l in open(prefix + ".writes.txt")]
+    writes = [[int(gi[int(p)]) for p in l[1:] if gi[int(p)] >= 0] for l in W[:dense]]
+    allw = [len(l) - 1 for l in W[2:]]
+    cost = list(csv.DictReader(open(prefix + ".cost.csv")))
+    return {"n": len(pres), "kind": [kind_of(rng, int(p)) for p in pres], "labels": labs, "label": lab_of,
+            "named": named, "writes": writes, "priv": priv, "hot": hot, "own": own,
+            "writes_mean": round(sum(allw) / len(allw), 1),
+            "fork_ms": [round(int(c["ns"]) / 1e6, 2) for c in cost if c["what"] == "fork"],
+            "collapse_ms": [round(int(c["ns"]) / 1e6, 2) for c in cost if c["what"] == "collapse"]}
+
+
+def events(prefix):
+    ev = list(csv.DictReader(open(prefix + ".events.csv")))
+    out = {"fork": [], "exit": [], "death": [], "merge": []}
+    seen = set()
+    for e in ev:
+        t, k, s, o = int(e["tic"]), e["event"], int(e["slot"]), int(e["other"])
+        if k == "fork" and (t, s, o) not in seen:
+            seen.add((t, s, o)); out["fork"].append([t, s, o])
+        elif k in ("exit", "death", "merge"):
+            out[k].append([t, s])
+        elif k == "collapse":
+            out["collapse"] = [t, o]
+    return out
+
+
+if __name__ == "__main__":
+    lw, lp, sw, sp = sys.argv[1:5]
+    mesh, cells = geometry(lw)
+    tr, _ = tracks(lp, cells, 6)
+    level = {"mesh": mesh, "tracks": tr, "every": 6, "events": events(lp), "mem": memory(lp, 400)}
+    level["end"] = max(t["t0"] + (len(t["xy"]) // 2 - 1) * 6 for t in tr.values())
+    print("level: %d pages, %d worlds, ends at tic %d" % (level["mem"]["n"], len(tr), level["end"]), file=sys.stderr)
+    mesh, cells = geometry(sw)
+    tr, h = tracks(sp, cells, 1)
+    NP, rng, S, recs = load(sp)
+    own = [[t, list(sl), own_pages(fr).tolist(), int(len(np.unique(fr[fr > 0]))), int((fr > 0).sum(1).max())]
+           for t, sl, fr in recs if t >= 0]
+    W = [l.split() for l in open(sp + ".writes.txt")]
+    small = {"mesh": mesh, "tracks": tr, "every": 1, "events": events(sp), "own": own,
+             "hash": {str(s): [h[s].get(t, "") for t in range(max(h[s]) + 1)] for s in (0, 2)},
+             "n": own[0][4], "tic1": len(W[1]) - 1}
+    json.dump({"level": level, "small": small}, sys.stdout, separators=(",", ":"))

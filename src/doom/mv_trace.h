@@ -7,6 +7,9 @@
 
 int  MVT_Init(const char *prefix, int every);
 int  MVT_On(void);
+void MVT_Dense(int dense);
+void MVT_Object(const char *kind, const void *addr, size_t size);
+void MVT_Array(const char *name, const void *addr, size_t elem, int count);
 void MVT_Regions(pid_t pid);
 void MVT_Symbol(const char *name, const void *addr, size_t size);
 void MVT_FramesTagged(int tag, int n, const int *slots, const pid_t *pids);

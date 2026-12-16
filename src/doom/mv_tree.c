@@ -686,6 +686,8 @@ void MV_Tree(void)
         if ((q = M_CheckParmWithArgs("-mvtraceevery", 1)))
             every = atoi(myargv[q + 1]);
         trace_writes = M_CheckParm("-mvtracewrites") > 0;
+        if ((q = M_CheckParmWithArgs("-mvtracedense", 1)))
+            MVT_Dense(atoi(myargv[q + 1]));
         if (!MVT_Init(myargv[p + 1], every))
             I_Error("mv: cannot write the trace");
     }
@@ -733,6 +735,21 @@ void MV_Tree(void)
             MVT_Symbol("brain", brain, bs);
         else
             MVT_Symbol("brain", &bot_wp, sizeof(bot_wp));
+        // what lives where: the level's arrays, and every object in it
+        MVT_Array("sectors", sectors, sizeof(sector_t), numsectors);
+        MVT_Array("lines", lines, sizeof(line_t), numlines);
+        MVT_Array("sides", sides, sizeof(side_t), numsides);
+        MVT_Object("players", players, sizeof(players[0]));
+        {
+            thinker_t *th;
+            for (th = thinkercap.next; th != &thinkercap; th = th->next)
+                if (th->function.acp1 == (actionf_p1) P_MobjThinker)
+                {
+                    mobj_t *m = (mobj_t *) th;
+                    MVT_Object(m->player ? "marine" : (m->flags & MF_COUNTKILL) ? "monster"
+                               : (m->flags & MF_SPECIAL) ? "item" : "thing", m, sizeof(*m));
+                }
+        }
     }
 
     for (tic = 0; tic < run; tic++)

@@ -9,8 +9,9 @@
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Inter,sans-serif}
 body{display:flex;flex-direction:column;min-height:100vh}
-#stage{position:relative;flex:1 1 auto;min-height:60vh}
-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:pointer}
+#stage{position:relative;flex:1 1 auto;min-height:62vh;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#ov{cursor:pointer;touch-action:none}
 #text{flex:0 0 auto;padding:6px 28px 4px;max-width:1100px;width:100%;margin:0 auto;display:flex;align-items:baseline;gap:18px;flex-wrap:wrap}
 h1{font-size:30px;line-height:1.2;margin:0;font-weight:650;letter-spacing:-.01em}
 #detail{margin:0;color:var(--mute);font-size:15px}
@@ -27,7 +28,7 @@ nav button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="c" role="img" aria-label=""></canvas></div>
+<div id="stage"><canvas id="gl" aria-hidden="true"></canvas><canvas id="ov" role="img" aria-label=""></canvas></div>
 <div id="text" aria-live="polite"><h1 id="title"></h1><p id="detail"></p></div>
 <nav aria-label="Steps">
   <button id="prev" aria-label="Previous">←</button>
@@ -36,248 +37,499 @@ nav button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
 </nav>
 <script>
 const DATA = /*DATA*/null;
-const P = DATA.paths, SM = P.small, LV = P.level, TR = DATA.trace;
-const cv = document.getElementById("c"), g = cv.getContext("2d");
-const C = {bg:"#0b0b0d", ink:"#ece9e4", mute:"#8d8880", wall:"#4a4a52", door:"#26262b",
-  U:["#f2f2f2", "#f5b23a", "#8fb8ff"], merge:"#3ccf6e", page:"#2e2e34", flash:"#ffffff"};
+const LV = DATA.level, SM = DATA.small, MEM = LV.mem;
+const glc = document.getElementById("gl"), ov = document.getElementById("ov"), g = ov.getContext("2d");
+// One meaning per colour, everywhere: ink = a world; amber = a page one world
+// alone owns; blue = a read from outside; green = equal.
+const C = {bg:"#0b0b0d", ink:"#ece9e4", mute:"#8d8880", own:"#f5b23a", read:"#8fb8ff", same:"#3ccf6e",
+  exit:"#c48cff", dead:"#ff5a4f", kind:["#3b3b45", "#2a2a30", "#1e1e22"], frame:"#3a3a40"};
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-let W = 0, H = 0, step = 0, t0 = performance.now(), fade = 1;
-
 const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
 const lerp = (a, b, x) => a + (b - a) * x;
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
-function fit() {
-  const r = devicePixelRatio || 1;
-  W = cv.clientWidth; H = cv.clientHeight;
-  cv.width = Math.round(W * r); cv.height = Math.round(H * r);
-  g.setTransform(r, 0, 0, r, 0, 0);
-}
+const fmt = n => Math.round(n).toLocaleString("en");
+const MB = pages => Math.round(pages * 4 / 1024) + " MB";
+let W = 0, H = 0, DPR = 1, phone = false, step = 0, t0 = performance.now();
+
 function text(s, x, y, o = {}) {
   g.font = `${o.weight || 400} ${o.size || 13}px ${o.mono ? "ui-monospace,SFMono-Regular,Menlo,monospace" : 'ui-sans-serif,system-ui,-apple-system,"Segoe UI",Inter,sans-serif'}`;
   g.fillStyle = o.color || C.mute; g.textAlign = o.align || "left"; g.textBaseline = "alphabetic";
   g.fillText(s, x, y);
 }
 
-// ------------------------------------------------------------------ the map
-// An authored view: the level turned so the marine travels left to right when
-// the screen is wider than tall.
-function view(run, box) {
-  const [x0, y0, x1, y1] = run.bounds, rot = box.w > box.h;
-  const mw = rot ? y1 - y0 : x1 - x0, mh = rot ? x1 - x0 : y1 - y0;
-  const s = Math.min(box.w / mw, box.h / mh), ox = box.x + (box.w - mw * s) / 2, oy = box.y + (box.h - mh * s) / 2;
-  return {s, P: rot ? (x, y) => [ox + (y - y0) * s, oy + (x - x0) * s]
-                    : (x, y) => [ox + (x - x0) * s, oy + (y1 - y) * s]};
+// ------------------------------------------------------------------ projection: one fixed isometric angle
+// The camera never turns. It only glides and zooms.
+let ROT = [1, 0, 1, 0];
+function setAngle(yaw, el) { ROT = [Math.cos(yaw), Math.sin(yaw), Math.cos(el), Math.sin(el)]; }
+// world -> (right, up, depth) in map units
+function uvd(x, y, z) {
+  const u = x * ROT[0] + y * ROT[1], d = -x * ROT[1] + y * ROT[0];
+  return [u, d * ROT[3] + z * ROT[2], d * ROT[2] - z * ROT[3]];
 }
-function drawMap(run, V, alpha = 1) {
-  g.globalAlpha = alpha; g.lineWidth = 1;
-  for (const [list, col] of [[run.doors, C.door], [run.walls, C.wall]]) {
-    g.strokeStyle = col; g.beginPath();
-    for (let i = 0; i < list.length; i += 4) {
-      const [a, b] = V.P(list[i], list[i + 1]), [c, d] = V.P(list[i + 2], list[i + 3]);
-      g.moveTo(a, b); g.lineTo(c, d);
-    }
-    g.stroke();
+const mkCam = () => ({u: 0, v: 0, zoom: 0.2, cx: 0, cy: 0, fresh: true});
+function P(cam, x, y, z) { const [u, v] = uvd(x, y, z); return [cam.cx + (u - cam.u) * cam.zoom, cam.cy - (v - cam.v) * cam.zoom]; }
+// glide the camera so that these points fill the box
+function follow(cam, pts, box, minExt, dt, maxZoom = 1.6) {
+  let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+  for (const p of pts) { const [u, v] = uvd(p[0], p[1], p[2]); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+  if (u0 > u1) return;
+  const zoom = Math.min(maxZoom, box.w * 0.84 / Math.max(u1 - u0, minExt), box.h * 0.8 / Math.max(v1 - v0, minExt * 0.55));
+  const a = cam.fresh || reduce ? 1 : 1 - Math.exp(-dt * 2.6);
+  cam.u = lerp(cam.u, (u0 + u1) / 2, a); cam.v = lerp(cam.v, (v0 + v1) / 2, a);
+  cam.zoom = Math.exp(lerp(Math.log(cam.zoom), Math.log(zoom), a));
+  cam.cx = lerp(cam.cx, box.x + box.w / 2, a); cam.cy = lerp(cam.cy, box.y + box.h / 2, a);
+  cam.fresh = false;
+}
+
+// ------------------------------------------------------------------ WebGL: the level, and every path
+const gl = glc.getContext("webgl", {antialias: true, alpha: false});
+const VS_MESH = `attribute vec3 aPos; attribute vec3 aCol; uniform vec4 uRot, uCam, uView; uniform vec2 uDepth; uniform float uDim; varying vec3 vCol;
+void main(){ float u=aPos.x*uRot.x+aPos.y*uRot.y; float d=-aPos.x*uRot.y+aPos.y*uRot.x; float v=d*uRot.w+aPos.z*uRot.z; float dep=d*uRot.z-aPos.z*uRot.w;
+  float px=uView.z+(u-uCam.x)*uCam.z, py=uView.w-(v-uCam.y)*uCam.z;
+  gl_Position=vec4(px/uView.x*2.-1., 1.-py/uView.y*2., (dep-uDepth.x)/(uDepth.y-uDepth.x)*2.-1., 1.); vCol=aCol*uDim; }`;
+const FS_MESH = `precision mediump float; varying vec3 vCol; void main(){ gl_FragColor=vec4(vCol,1.); }`;
+// A path is a ribbon of constant width on screen; the shader shows the part
+// of it that lies between (now - window) and now.
+const VS_TRAIL = `attribute vec3 aA, aB; attribute vec2 aP, aTT; uniform vec4 uRot, uCam, uView; uniform float uWidth; varying float vT;
+vec2 px(vec3 p){ float u=p.x*uRot.x+p.y*uRot.y; float d=-p.x*uRot.y+p.y*uRot.x; float v=d*uRot.w+p.z*uRot.z; return vec2(uView.z+(u-uCam.x)*uCam.z, uView.w-(v-uCam.y)*uCam.z); }
+void main(){ vec2 a=px(aA), b=px(aB), dir=b-a; float l=length(dir); dir = l>1e-4 ? dir/l : vec2(1.,0.);
+  vec2 p=mix(a,b,aP.x)+vec2(-dir.y,dir.x)*aP.y*uWidth*.5; vT=mix(aTT.x,aTT.y,aP.x);
+  gl_Position=vec4(p.x/uView.x*2.-1., 1.-p.y/uView.y*2., 0., 1.); }`;
+const FS_TRAIL = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform vec4 uColor; uniform vec3 uTime; varying float vT;
+void main(){ float age=uTime.x-vT; if(age<0.||age>uTime.y) discard; gl_FragColor=vec4(uColor.rgb, uColor.a*(uTime.z>0. ? 1.-age/uTime.y : 1.)); }`;
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
   }
-  g.globalAlpha = 1;
+  gl.linkProgram(p);
+  const U = {}, A = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; U[n] = gl.getUniformLocation(p, n); }
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_ATTRIBUTES); i++) { const n = gl.getActiveAttrib(p, i).name; A[n] = gl.getAttribLocation(p, n); }
+  return {p, U, A};
 }
-// where universe s's marine is at (fractional) tic t, or null
-function at(run, s, t) {
-  const tr = run.tracks[s];
-  if (!tr) return null;
-  const k = (t - tr.t0) / run.every, n = tr.xy.length / 2;
-  if (k < 0 || k > n - 1 + 0.999) return null;
-  const i = Math.min(n - 1, Math.floor(k)), j = Math.min(n - 1, i + 1), f = k - Math.floor(k);
-  return [lerp(tr.xy[2 * i], tr.xy[2 * j], f), lerp(tr.xy[2 * i + 1], tr.xy[2 * j + 1], f)];
+let PM = null, PT = null;
+if (gl) { PM = program(VS_MESH, FS_MESH); PT = program(VS_TRAIL, FS_TRAIL); }
+
+// floors lit by height, walls by which way they face
+function build(run) {
+  const m = run.mesh, v = [], [bx0, by0, bx1, by1] = m.bounds;
+  const zs = [];
+  for (let i = 0; i < m.floors.length;) { zs.push(m.floors[i]); i += 2 + 2 * m.floors[i + 1]; }
+  zs.sort((a, b) => a - b);
+  const zlo = zs[Math.floor(zs.length * 0.05)], zhi = Math.max(zlo + 1, zs[Math.floor(zs.length * 0.95)]);
+  for (let i = 0; i < m.floors.length;) {
+    const z = m.floors[i], n = m.floors[i + 1], k = i + 2, s = 0.10 + 0.10 * clamp((z - zlo) / (zhi - zlo), 0, 1);
+    for (let j = 1; j < n - 1; j++)
+      for (const q of [0, j, j + 1]) v.push(m.floors[k + 2 * q], m.floors[k + 2 * q + 1], z, s, s, s * 1.08);
+    i = k + 2 * n;
+  }
+  for (let i = 0; i < m.walls.length; i += 6) {
+    const [x1, y1, x2, y2, z0, z1] = m.walls.slice(i, i + 6), l = Math.hypot(x2 - x1, y2 - y1) || 1;
+    const s = 0.19 + 0.15 * Math.abs((y2 - y1) / l * 0.8 - (x2 - x1) / l * 0.6);
+    for (const [x, y, z] of [[x1, y1, z0], [x2, y2, z0], [x2, y2, z1], [x1, y1, z0], [x2, y2, z1], [x1, y1, z1]]) v.push(x, y, z, s, s, s * 1.08);
+  }
+  const t = [], jump = run.every * 40;
+  for (const s in run.tracks) {
+    const tr = run.tracks[s], n = tr.xy.length / 2;
+    for (let i = 0; i + 1 < n; i++) {
+      const ax = tr.xy[2 * i], ay = tr.xy[2 * i + 1], bx = tr.xy[2 * i + 2], by = tr.xy[2 * i + 3];
+      if (Math.abs(bx - ax) + Math.abs(by - ay) > jump) continue;         // a teleporter
+      const az = tr.z[i] + 6, bz = tr.z[i + 1] + 6, ta = tr.t0 + i * run.every, tb = ta + run.every;
+      for (const [e, sd] of [[0, -1], [1, -1], [1, 1], [0, -1], [1, 1], [0, 1]]) t.push(ax, ay, az, bx, by, bz, e, sd, ta, tb);
+    }
+  }
+  const o = {run, nMesh: v.length / 6, nTrail: t.length / 10, bounds: m.bounds};
+  if (gl) {
+    o.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.vbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+    o.tbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.tbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(t), gl.STATIC_DRAW);
+  }
+  o.pts = [];
+  for (let i = 0; i < m.floors.length;) { o.pts.push([m.floors[i + 2], m.floors[i + 3], m.floors[i]]); i += 2 + 2 * m.floors[i + 1]; }
+  o.pts = o.pts.filter(p => p[2] >= zlo - 40);
+  o.corners = [];
+  for (const x of [bx0, bx1]) for (const y of [by0, by1]) for (const z of [m.bounds[4], m.bounds[5] + 60]) o.corners.push([x, y, z]);
+  return o;
 }
-function trail(run, V, s, ta, tb, color, alpha, width) {
-  const tr = run.tracks[s]; if (!tr) return;
-  g.strokeStyle = color; g.globalAlpha = alpha; g.lineWidth = width || 1.4; g.beginPath();
-  let first = true;
-  for (let t = Math.max(ta, tr.t0); t <= tb; t += run.every) {
-    const p = at(run, s, t); if (!p) break;
-    const [x, y] = V.P(p[0], p[1]);
-    first ? g.moveTo(x, y) : g.lineTo(x, y); first = false;
+const GLV = build(LV), GSM = build(SM);
+function camUniforms(pr, cam) {
+  gl.uniform4f(pr.U.uRot, ROT[0], ROT[1], ROT[2], ROT[3]);
+  gl.uniform4f(pr.U.uCam, cam.u, cam.v, cam.zoom, 0);
+  gl.uniform4f(pr.U.uView, W, H, cam.cx, cam.cy);
+}
+// trail: {T, window, fade, alpha, width}
+function drawGL(o, cam, dim, trail) {
+  let d0 = 1e9, d1 = -1e9;
+  for (const c of o.corners) { const d = uvd(c[0], c[1], c[2])[2]; d0 = Math.min(d0, d); d1 = Math.max(d1, d); }
+  gl.useProgram(PM.p); camUniforms(PM, cam);
+  gl.uniform2f(PM.U.uDepth, d0 - 50, d1 + 50); gl.uniform1f(PM.U.uDim, dim);
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.vbo);
+  gl.enableVertexAttribArray(PM.A.aPos); gl.vertexAttribPointer(PM.A.aPos, 3, gl.FLOAT, false, 24, 0);
+  gl.enableVertexAttribArray(PM.A.aCol); gl.vertexAttribPointer(PM.A.aCol, 3, gl.FLOAT, false, 24, 12);
+  gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+  gl.drawArrays(gl.TRIANGLES, 0, o.nMesh);
+  if (!trail || !o.nTrail) return;
+  gl.useProgram(PT.p); camUniforms(PT, cam);
+  gl.uniform1f(PT.U.uWidth, trail.width); gl.uniform4f(PT.U.uColor, 0.925, 0.914, 0.894, trail.alpha);
+  gl.uniform3f(PT.U.uTime, trail.T, trail.window, trail.fade ? 1 : 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.tbo);
+  for (const [n, size, off] of [["aA", 3, 0], ["aB", 3, 12], ["aP", 2, 24], ["aTT", 2, 32]]) {
+    gl.enableVertexAttribArray(PT.A[n]); gl.vertexAttribPointer(PT.A[n], size, gl.FLOAT, false, 40, off);
+  }
+  gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.drawArrays(gl.TRIANGLES, 0, o.nTrail);
+}
+// without WebGL: the walls' top edges, as lines
+function drawFlat(o, cam, dim) {
+  const w = o.run.mesh.walls;
+  g.strokeStyle = "#4a4a52"; g.globalAlpha = dim; g.lineWidth = 1; g.beginPath();
+  for (let i = 0; i < w.length; i += 6) {
+    const a = P(cam, w[i], w[i + 1], w[i + 5]), b = P(cam, w[i + 2], w[i + 3], w[i + 5]);
+    g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]);
   }
   g.stroke(); g.globalAlpha = 1;
 }
-// the memory sample at or before tic t: [tic, slots, own pages per slot, physical pages, pages per world]
-function sample(run, t) {
-  let lo = 0, hi = run.own.length - 1;
-  while (lo < hi) { const m = (lo + hi + 1) >> 1; run.own[m][0] <= t ? lo = m : hi = m - 1; }
-  return run.own[lo];
-}
-function ownOf(o, s) { const k = o[1].indexOf(s); return k < 0 ? 0 : o[2][k]; }
 
-// A world's own pages, as a block of squares beside its marine.
-function block(x, y, count, color, q, alpha = 1) {
-  if (count <= 0) return;
-  const cols = Math.max(4, Math.ceil(Math.sqrt(count * 1.6))), u = q + Math.max(0.5, q * 0.3);
-  g.globalAlpha *= alpha; g.fillStyle = color;
-  for (let i = 0; i < count; i++) g.fillRect(x + (i % cols) * u, y - Math.floor(i / cols) * u - q, q, q);
-  g.globalAlpha = 1;
+// ------------------------------------------------------------------ worlds in time
+function at(run, s, t) {                           // where world s's marine is at tic t
+  const tr = run.tracks[s];
+  if (!tr || t < tr.b) return null;
+  const n = tr.xy.length / 2, k = Math.max(0, (t - tr.t0) / run.every);
+  if (k > n - 1 + 0.999) return null;
+  const i = Math.min(n - 1, Math.floor(k)), j = Math.min(n - 1, i + 1);
+  let f = k - Math.floor(k);
+  if (Math.abs(tr.xy[2 * j] - tr.xy[2 * i]) + Math.abs(tr.xy[2 * j + 1] - tr.xy[2 * i + 1]) > run.every * 40) f = f < 0.5 ? 0 : 1;
+  return [lerp(tr.xy[2 * i], tr.xy[2 * j], f), lerp(tr.xy[2 * i + 1], tr.xy[2 * j + 1], f), lerp(tr.z[i], tr.z[j], f)];
 }
-function marine(x, y, color, r = 4) { g.fillStyle = color; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
-
-// Physical memory: filled, what the worlds use; outline, what copies would use.
-function bar(used, copies, scaleMax) {
-  const x = 24, w = W - 48, y = H - 24, sc = w / scaleMax;
-  g.strokeStyle = "#3a3a40"; g.lineWidth = 1; g.strokeRect(x + .5, y + .5, Math.max(1, copies * sc - 1), 10);
-  g.fillStyle = C.ink; g.fillRect(x, y, Math.max(1, used * sc), 11);
-  text("physical memory", x, y - 8);
-  text(Math.round(used).toLocaleString("en") + " pages", x + used * sc + 8, y + 10, {color: C.ink});
-  // what copies would take - only where the label clears "physical memory"
-  if (copies > used * 1.3 && copies * sc > 260) text("as copies: " + Math.round(copies).toLocaleString("en"), x + copies * sc - 4, y - 8, {align: "right"});
+const lastOf = (run, s) => { const tr = run.tracks[s], n = tr.xy.length / 2; return [tr.xy[2 * n - 2], tr.xy[2 * n - 1], tr.z[n - 1], tr.t0 + (n - 1) * run.every]; };
+function row(rows, t) {                            // the memory sample at or before tic t
+  let lo = 0, hi = rows.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; rows[m][0] <= t ? lo = m : hi = m - 1; }
+  return rows[lo];
 }
-const mapBox = (padB = 56) => ({x: 20, y: 16, w: W - 40, h: H - 16 - padB});
+const ownOf = (r, s) => { const k = r[1].indexOf(s); return k < 0 ? 0 : r[2][k]; };
+const SLOTS = Object.keys(LV.tracks).map(Number).sort((a, b) => a - b);
+const [KT, SURV] = LV.events.collapse;
+const GONE = SLOTS.filter(s => s !== SURV && lastOf(LV, s)[3] >= KT - LV.every && lastOf(LV, s)[3] <= KT);
+const FORK2 = LV.events.fork[1][0];                // the second fork: until then, two worlds
+// When each page first became one world's own. A tic's copies are spread across it.
+const PRIV = {};
+for (const s in MEM.priv) {
+  const by = new Map();
+  for (const [pg, t] of MEM.priv[s]) { if (!by.has(t)) by.set(t, []); by.get(t).push(pg); }
+  PRIV[s] = [];
+  for (const t of [...by.keys()].sort((a, b) => a - b)) by.get(t).forEach((pg, i, l) => PRIV[s].push({pg, d: t - 1 + (i + 0.5) / l.length}));
+}
+const CAT = {"bot memory": "the bot's memory", "player state": "health, ammo", "random index": "the random index",
+  clock: "the clock", sectors: "floors, doors", lines: "walls", marine: "the marine", monster: "monsters"};
+const catOf = pg => MEM.named[pg] ? (MEM.labels[MEM.label[pg]].match(/[a-z ]+/) || [""])[0].trim().replace(/s$/, "").replace(/^(sector|line)$/, "$1s") : "";
+const MARINE_PAGE = MEM.label.findIndex(l => MEM.labels[l].startsWith("marine"));
 
-// ------------------------------------------------------------------ the small map: a fork into three
-function smallScene(tic, opt = {}) {
-  const V = view(SM, mapBox()), o = sample(SM, tic), n = o[1].length, q = clamp(V.s * 12, 2, 4);
-  drawMap(SM, V);
-  for (const s of o[1]) trail(SM, V, String(s), s ? 17 : 0, tic, C.U[s], 0.55);
-  for (const s of o[1]) {
-    const p = at(SM, String(s), tic); if (!p) continue;
-    const [x, y] = V.P(p[0], p[1]);
-    marine(x, y, C.U[s]);
-    if (n > 1) block(x + 8, y - 6, opt.own ? opt.own(s, ownOf(o, s)) : ownOf(o, s), C.U[s], q);
+// ------------------------------------------------------------------ the slab: one world's memory, on a Hilbert curve
+// Address order, folded so that neighbours in memory are neighbours on screen.
+function gilbert(w, h) {
+  const out = [], sgn = Math.sign, fl = Math.floor;
+  (function gen(x, y, ax, ay, bx, by) {
+    const ww = Math.abs(ax + ay), hh = Math.abs(bx + by), dax = sgn(ax), day = sgn(ay), dbx = sgn(bx), dby = sgn(by);
+    if (hh === 1) { for (let i = 0; i < ww; i++) { out.push([x, y]); x += dax; y += day; } return; }
+    if (ww === 1) { for (let i = 0; i < hh; i++) { out.push([x, y]); x += dbx; y += dby; } return; }
+    let ax2 = fl(ax / 2), ay2 = fl(ay / 2), bx2 = fl(bx / 2), by2 = fl(by / 2);
+    const w2 = Math.abs(ax2 + ay2), h2 = Math.abs(bx2 + by2);
+    if (2 * ww > 3 * hh) {
+      if (w2 % 2 && ww > 2) { ax2 += dax; ay2 += day; }
+      gen(x, y, ax2, ay2, bx, by); gen(x + ax2, y + ay2, ax - ax2, ay - ay2, bx, by);
+    } else {
+      if (h2 % 2 && hh > 2) { bx2 += dbx; by2 += dby; }
+      gen(x, y, bx2, by2, ax2, ay2); gen(x + bx2, y + by2, ax, ay, bx - bx2, by - by2);
+      gen(x + (ax - dax) + (bx2 - dbx), y + (ay - day) + (by2 - dby), -bx2, -by2, -(ax - ax2), -(ay - ay2));
+    }
+  })(0, 0, w, 0, 0, h);
+  return out;
+}
+function mkSlab(n, kind) {
+  const cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols), curve = gilbert(cols, rows).slice(0, n);
+  const grid = new Int32Array(cols * rows).fill(-1);
+  curve.forEach(([x, y], i) => grid[y * cols + x] = i);
+  return {n, cols, rows, curve, grid, kind, cv: null, x: 0, y: 0, c: 4};
+}
+function placeSlab(S, x, y, size) {
+  S.c = size / S.cols; S.x = x; S.y = y; S.w = S.c * S.cols; S.h = S.c * S.rows;
+  const cv = S.cv = document.createElement("canvas"), q = Math.max(1, S.c * DPR - (S.c * DPR > 3 ? 1 : 0));
+  cv.width = Math.ceil(S.w * DPR); cv.height = Math.ceil(S.h * DPR);
+  const c = cv.getContext("2d");
+  S.curve.forEach(([cx, cy], i) => { c.fillStyle = S.kind ? C.kind[S.kind[i]] : C.kind[1]; c.fillRect(cx * S.c * DPR, cy * S.c * DPR, q, q); });
+}
+const cell = (S, i) => [S.x + S.curve[i][0] * S.c, S.y + S.curve[i][1] * S.c];
+const cellMid = (S, i) => { const [x, y] = cell(S, i); return [x + S.c / 2, y + S.c / 2]; };
+function drawSlab(S, alpha = 1) {
+  g.fillStyle = "rgba(11,11,13,0.82)"; g.fillRect(S.x - 6, S.y - 6, S.w + 12, S.h + 12);
+  g.globalAlpha = alpha; g.drawImage(S.cv, S.x, S.y, S.w, S.h); g.globalAlpha = 1;
+}
+function mark(S, pages, color, grow = 0) {
+  const q = Math.max(1, S.c - (S.c > 3 ? 1 : 0));
+  g.fillStyle = color;
+  for (const i of pages) { const [x, y] = cell(S, i); g.fillRect(x - grow, y - grow, q + 2 * grow, q + 2 * grow); }
+}
+const SLAB = mkSlab(MEM.n, MEM.kind), SLA = mkSlab(SM.n, null), SLB = mkSlab(SM.n, null);
+
+// ------------------------------------------------------------------ layout
+let L = {};
+const camL = mkCam(), camS = mkCam();
+function fit() {
+  DPR = devicePixelRatio || 1; W = ov.clientWidth; H = ov.clientHeight; phone = W < 700;
+  for (const c of [glc, ov]) { c.width = Math.round(W * DPR); c.height = Math.round(H * DPR); }
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  setAngle((W > H ? 58 : -32) * Math.PI / 180, 40 * Math.PI / 180);
+  const m = phone ? 12 : 24, rh = phone ? 30 : 40;
+  const river = {x: m, y: H - rh - 8, w: W - 2 * m, h: rh}, bar = {x: m, y: river.y - 30, w: W - 2 * m, h: 7};
+  const ss = phone ? 112 : clamp(H * 0.4, 170, 264);
+  placeSlab(SLAB, W - ss - m, phone ? 8 : 20, ss);
+  const full = {x: 0, y: 0, w: W, h: H}, view = {x: 0, y: 0, w: phone ? W : SLAB.x - 16, h: bar.y - 26};
+  const iw = Math.min(view.w * 0.86, 680), ih = Math.min(view.h * 0.74, 400);
+  const inset = {x: view.x + (view.w - iw) / 2, y: view.y + (view.h - ih) / 2, w: iw, h: ih};
+  const s2 = Math.min((W - 3 * m) / 2, (bar.y - 90), 300);
+  placeSlab(SLA, W / 2 - s2 - m / 2, (bar.y - s2) / 2 + 8, s2); placeSlab(SLB, W / 2 + m / 2, (bar.y - s2) / 2 + 8, s2);
+  L = {river, bar, full, view, inset};
+  buildRiver();
+  camL.fresh = camS.fresh = true;
+}
+
+// ------------------------------------------------------------------ the river: physical memory over time
+// Bottom band: pages every world shares. On top, one thin layer per world: the pages it alone owns.
+let riverCv = null;
+const RMAX = Math.max(...MEM.own.map(r => r[3])) * 1.04;
+function buildRiver() {
+  const r = L.river, cv = riverCv = document.createElement("canvas"), c = cv.getContext("2d");
+  cv.width = Math.ceil(r.w * DPR); cv.height = Math.ceil(r.h * DPR); c.scale(DPR, DPR);
+  const X = t => t / LV.end * r.w, Y = p => r.h - p / RMAX * r.h, rows = MEM.own;
+  for (let i = 0; i < rows.length; i++) {
+    const [t, slots, own, phys] = rows[i], x0 = X(t), x1 = X(i + 1 < rows.length ? rows[i + 1][0] : LV.end) + 0.5;
+    if (t >= LV.end) break;
+    const base = phys - own.reduce((a, b) => a + b, 0);
+    c.fillStyle = "#34343b"; c.fillRect(x0, Y(base), x1 - x0, r.h - Y(base));
+    let cum = base;
+    slots.forEach((s, k) => { c.fillStyle = s % 2 ? "#f5b23a" : "#b98220"; c.fillRect(x0, Y(cum + own[k]), x1 - x0, Y(cum) - Y(cum + own[k])); cum += own[k]; });
   }
-  return {V, o, n, q};
+}
+function drawRiver(T, live) {
+  const r = L.river;
+  g.globalAlpha = live ? 1 : 0.3; g.drawImage(riverCv, r.x, r.y, r.w, r.h); g.globalAlpha = 1;
+  if (!live) return;
+  const x = r.x + clamp(T / LV.end, 0, 1) * r.w;
+  g.strokeStyle = C.ink; g.lineWidth = 1; g.beginPath(); g.moveTo(x + .5, r.y - 4); g.lineTo(x + .5, r.y + r.h); g.stroke();
+  text("tic " + fmt(T), clamp(x, r.x + 30, r.x + r.w - 30), r.y - 7, {align: "center", size: 11, color: C.ink});
+  if (!phone) text("shared by every world", r.x + 6, r.y + r.h - 6, {size: 11});
+}
+// Now: filled, the memory the worlds use; outline, what real copies would use. One scale throughout.
+const CAP = 32 * MEM.n * 1.02;
+function drawBar(used, copies, n) {
+  const b = L.bar, sc = b.w / CAP;
+  g.strokeStyle = C.frame; g.lineWidth = 1; g.strokeRect(b.x + .5, b.y + .5, Math.max(1, copies * sc - 1), b.h - 1);
+  g.fillStyle = C.ink; g.fillRect(b.x, b.y, Math.max(1, used * sc), b.h);
+  text(fmt(used) + " pages · " + MB(used), b.x + used * sc + 8, b.y + b.h, {color: C.ink, size: 12});
+  if (n > 1 && copies * sc > 230) text("as " + n + " copies: " + MB(copies), b.x + copies * sc - 4, b.y - 6, {align: "right", size: 12});
 }
 
-// ------------------------------------------------------------------ scenes
+// ------------------------------------------------------------------ marines and their own pages
+function marine(p, color, r) { g.fillStyle = color; g.beginPath(); g.arc(p[0], p[1], r, 0, 7); g.fill(); }
+function standee(cam, w, color, r, dx = 0) {        // a pin standing on the floor
+  const a = P(cam, w[0], w[1], w[2]), b = P(cam, w[0], w[1], w[2] + 44), al = g.globalAlpha;
+  a[0] += dx; b[0] += dx;
+  g.strokeStyle = color; g.lineWidth = 1; g.globalAlpha = al * 0.6; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); g.globalAlpha = al;
+  marine(b, color, r);
+  return b;
+}
+const BCOLS = 12;
+// where page number j of a world's block sits, beside its marine (odd worlds to the left)
+function blockPos(p, side, j, q) {
+  const u = q + Math.max(0.5, q * 0.3), col = j % BCOLS, rw = Math.floor(j / BCOLS);
+  return [side > 0 ? p[0] + 8 + col * u : p[0] - 8 - (col + 1) * u, p[1] - 4 - rw * u - q];
+}
+function block(p, side, count, q, alpha = 1) {
+  const al = g.globalAlpha;
+  g.globalAlpha = al * alpha; g.fillStyle = C.own;
+  for (let j = 0; j < count; j++) { const [x, y] = blockPos(p, side, j, q); g.fillRect(x, y, q, q); }
+  g.globalAlpha = al;
+}
+
+// ------------------------------------------------------------------ the level at tic T
+let rate = 0, prevT = 0, notes = [], noted = new Set(), hoverPage = -1;
+function liveAt(T) { const out = []; for (const s of SLOTS) { const w = at(LV, s, T); if (w) out.push([s, w]); } return out; }
+function levelTargets(T) {
+  if (T >= LV.end - 1) return GLV.pts;
+  if (T >= KT && T < KT + 60) return [...GONE.map(s => lastOf(LV, s)), at(LV, SURV, T)];
+  return liveAt(T).map(l => l[1]);
+}
+function drawLevel(T, o = {}) {
+  const live = liveAt(T), r = row(MEM.own, T), few = live.length <= 4, q = clamp(9 / Math.sqrt(Math.max(1, live.length)), 1.5, 4), now = performance.now();
+  const peel = T < FORK2, F = Math.max(0.03, rate * 0.55), flights = [];
+  // the slab: which pages exist in more than one version, which were just written
+  const copied = [];
+  if (T < MEM.writes.length) { for (const s of [0, 1]) for (const e of PRIV[s] || []) if (e.d <= T) copied.push(e.pg); }
+  else if (live.length > 1) { const h = row(MEM.hot, T); for (let i = 1; i < h.length; i++) copied.push(h[i]); }
+  if (o.slab) {
+    drawSlab(SLAB);
+    mark(SLAB, copied, C.own);
+    if (T < MEM.writes.length - 1 && rate < 14 && !o.noFlash) mark(SLAB, MEM.writes[Math.max(1, Math.ceil(T))], "#ffffff", 0.5);
+    text(fmt(MEM.n) + " pages: one world", SLAB.x, SLAB.y + SLAB.h + 15, {size: 11});
+  }
+  // the collapse: every other world is read, then gone
+  if (T >= KT && T < KT + 45) {
+    const f = ease((T - KT) / 40), sw = at(LV, SURV, T), sp = P(camL, sw[0], sw[1], sw[2] + 44);
+    for (const s of GONE) {
+      const l = lastOf(LV, s), a = P(camL, l[0], l[1], l[2] + 44);
+      g.strokeStyle = C.read; g.globalAlpha = 0.55 * (1 - f * 0.7); g.lineWidth = 1;
+      g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(sp[0], sp[1]); g.stroke();
+      g.globalAlpha = 1 - f; marine([lerp(a[0], sp[0], f), lerp(a[1], sp[1], f)], C.ink, 2.6); g.globalAlpha = 1;
+    }
+  }
+  // exits and deaths stay marked where they happened
+  for (const [t, s] of LV.events.exit) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.fillStyle = C.exit; g.beginPath(); g.moveTo(p[0], p[1] - 4); g.lineTo(p[0] + 4, p[1]); g.lineTo(p[0], p[1] + 4); g.lineTo(p[0] - 4, p[1]); g.fill(); }
+  for (const [t, s] of LV.events.death) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.strokeStyle = C.dead; g.lineWidth = 1.2; g.beginPath(); g.arc(p[0], p[1], 3.2, 0, 7); g.stroke(); }
+  // the worlds
+  const twins = peel && live.length === 2;
+  for (const [s, w] of live) {
+    const side = s % 2 ? -1 : 1, blue = s === SURV && T >= KT && T < KT + 45;
+    // two worlds in one spot are drawn a hair apart
+    const p = standee(camL, w, blue ? C.read : C.ink, few ? 4.5 : 2.8, twins ? side * 6 * (1 - ease((T - 25) / 8)) : 0);
+    if (o.thread && o.slab) { g.strokeStyle = C.ink; g.globalAlpha = 0.3; g.lineWidth = 1; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(SLAB.x, SLAB.y + SLAB.h * (side > 0 ? 0.56 : 0.44)); g.stroke(); g.globalAlpha = 1; }
+    if (peel && PRIV[s]) {
+      const list = PRIV[s];
+      let landed = 0;
+      for (let j = 0; j < list.length && list[j].d <= T; j++) {
+        if (T - list[j].d >= F) landed = j + 1;
+        else flights.push({pg: list[j].pg, f: (T - list[j].d) / F, to: blockPos(p, side, j, q)});
+        if (s === 0 && list[j].d > prevT && o.slab && rate < 3) {
+          const cat = catOf(list[j].pg);
+          if (cat && !noted.has(cat)) { noted.add(cat); notes.push({text: CAT[cat] || cat, pg: list[j].pg, born: now}); }
+        }
+      }
+      g.fillStyle = C.own;
+      for (let j = 0; j < landed; j++) { const [x, y] = blockPos(p, side, j, q); g.fillRect(x, y, q, q); }
+    } else if (live.length > 1) block(p, side, ownOf(r, s), q, few ? 1 : 0.9);
+  }
+  // pages on their way from the slab to the world that wrote them
+  if (o.slab) for (const fl of flights) {
+    const a = cellMid(SLAB, fl.pg), e = ease(fl.f), x = lerp(a[0], fl.to[0], e), y = lerp(a[1], fl.to[1], e) - Math.sin(e * Math.PI) * 26;
+    g.strokeStyle = C.own; g.globalAlpha = 0.25; g.lineWidth = 1; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(x, y); g.stroke(); g.globalAlpha = 1;
+    const sz = lerp(Math.max(3, SLAB.c), q, e); g.fillStyle = C.own; g.fillRect(x - sz / 2, y - sz / 2, sz, sz);
+  }
+  // what was just copied, by name
+  notes = notes.filter(n => now - n.born < 4200);
+  if (o.slab) notes.forEach((n, i) => {
+    const a = cellMid(SLAB, n.pg), x = SLAB.x - 12, y = SLAB.y + 12 + i * 17, al = clamp((4200 - (now - n.born)) / 600, 0, 1);
+    g.globalAlpha = al * 0.6; g.strokeStyle = C.own; g.lineWidth = 1; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(x + 4, y - 4); g.stroke();
+    g.globalAlpha = al; text(n.text, x, y, {align: "right", color: C.own, size: 12}); g.globalAlpha = 1;
+  });
+  if (o.slab && hoverPage >= 0) {
+    const [x, y] = cell(SLAB, hoverPage);
+    g.strokeStyle = C.ink; g.lineWidth = 1; g.strokeRect(x - 1.5, y - 1.5, SLAB.c + 2, SLAB.c + 2);
+    text(MEM.labels[MEM.label[hoverPage]], SLAB.x + SLAB.w, SLAB.y + SLAB.h + 30, {align: "right", color: C.ink, size: 11});
+  }
+  drawBar(r[3], Math.max(1, live.length) * r[4], live.length);
+}
+const trailFor = T => ({T, window: 420, fade: true, alpha: 0.5, width: 1.5});
+
+// ------------------------------------------------------------------ the steps
 const HEX = (s, t) => (SM.hash[s] || [])[Math.floor(t)] || "";
+let T = 0, manual = null;
+const sweep = (a, b, secs) => t => lerp(a, b, ease(t / secs));
 const scenes = [
 {
   title: "The multiverse, from underneath",
   detail: "What the kernel does while 32 Dooms play one level.",
-  dur: 4,
-  draw(t) {
-    const V = view(LV, mapBox(16)), end = 7600 * ease(clamp(t / 3.5, 0, 1));
-    drawMap(LV, V, 0.8);
-    for (const s in LV.tracks) trail(LV, V, s, 0, end, C.ink, 0.22, 1);
-  }
+  dur: 5, box: "full", targets: () => GLV.pts, minExt: 100,
+  trail: t => ({T: LV.end * ease(t / 4.5), window: 1e9, fade: false, alpha: 0.2, width: 1.2}),
+  draw() {}
 },
 {
-  title: "One world: 3,908 pages",
-  detail: "Each square is 4 KB of its memory. A tic rewrites about 13.",
-  dur: 17 / 5, loop: true,
-  draw(t) {
-    const tic = (t * 5) % 17, wide = W > H;
-    const V = view(SM, wide ? {x: 20, y: 16, w: W * 0.56, h: H - 32} : {x: 10, y: 10, w: W - 20, h: H * 0.42});
-    drawMap(SM, V);
-    trail(SM, V, "0", 0, tic, C.U[0], 0.6);
-    const p = at(SM, "0", tic), [mx, my] = V.P(p[0], p[1]);
-    // its memory, beside the map: written pages flash
-    const gx = wide ? W * 0.62 : 10, gy = wide ? 20 : H * 0.47, gw = wide ? W * 0.36 : W - 20, gh = wide ? H - 40 : H * 0.5;
-    let cols = Math.round(Math.sqrt(TR.n * gw / gh)), s = Math.min(gw / cols, gh / Math.ceil(TR.n / cols));
-    cols = Math.floor(gw / s);
-    const pos = i => [gx + (i % cols) * s, gy + Math.floor(i / cols) * s], q = Math.max(1, s - 1);
-    g.fillStyle = C.page;
-    for (let i = 0; i < TR.n; i++) { const [x, y] = pos(i); g.fillRect(x, y, q, q); }
-    g.fillStyle = C.flash;
-    for (const i of TR.writes[Math.floor(tic) + 1] || []) { const [x, y] = pos(i); g.fillRect(x - .5, y - .5, q + 1, q + 1); }
-    // this square is him
-    const [px, py] = pos(TR.labels.marine);
-    g.strokeStyle = C.U[0]; g.globalAlpha = 0.5; g.lineWidth = 1;
-    g.beginPath(); g.moveTo(mx, my); g.lineTo(px + q / 2, py + q / 2); g.stroke(); g.globalAlpha = 1;
-    marine(mx, my, C.U[0]);
-    g.strokeStyle = C.U[0]; g.beginPath(); g.arc(px + q / 2, py + q / 2, Math.max(4, s), 0, 7); g.stroke();
+  title: "One world: " + fmt(MEM.own[0][4]) + " pages",
+  detail: "Each square is 4 KB of it. A tic rewrites about " + Math.round(MEM.writes_mean) + ".",
+  dur: 1e9, T: t => 1 + (t * 5) % 22, minExt: 1300,
+  draw(T) {
+    drawLevel(T, {slab: true});
+    const w = at(LV, 0, T), p = P(camL, w[0], w[1], w[2] + 44), a = cellMid(SLAB, MARINE_PAGE);
+    g.strokeStyle = C.ink; g.globalAlpha = 0.45; g.lineWidth = 1; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(a[0], a[1]); g.stroke(); g.globalAlpha = 1;
+    g.beginPath(); g.arc(a[0], a[1], Math.max(4, SLAB.c * 1.3), 0, 7); g.stroke();
   }
 },
 {
   title: "fork(): nothing copied",
-  detail: "A page is copied when a world first writes it. Each world ends up owning 31.",
-  dur: (100 - 15) / 18,
-  draw(t) {
-    const tic = Math.min(100, 15 + t * 18), {o} = smallScene(tic);
-    bar(o[3], o[1].length * o[4], 3 * TR.n * 1.02);
-  }
+  detail: "Two worlds, one memory. " + MEM.fork_ms[0] + " ms.",
+  dur: 2.2, T: t => Math.min(23.02, 12 + t * 6), minExt: 1300, river: true,
+  draw(T) { drawLevel(T, {slab: true, thread: T >= 23, noFlash: true}); }
+},
+{
+  title: "A write copies one page",
+  detail: "10 pages in the first tic, 62 in the next. Then a trickle.",
+  dur: 13, T: t => t < 5.5 ? 23.02 + t * 0.56 : lerp(26.1, FORK2 - 4, ease((t - 5.5) / 7.5)), minExt: 1300, river: true,
+  draw(T) { drawLevel(T, {slab: true}); }
 },
 {
   title: "Same world, stored twice",
   detail: "",
-  dur: (140 - 92) / 10,
-  draw(t) {
-    const tic = Math.min(140, 92 + t * 10), merged = tic >= 136;
-    const {V, o, q} = smallScene(tic);
-    const a = at(SM, "0", tic), b = at(SM, "2", Math.min(tic, 135.9));
-    if (a && b) {
-      const [ax, ay] = V.P(a[0], a[1]), [bx, by] = V.P(b[0], b[1]), same = HEX("0", tic) === HEX("2", Math.min(tic, 135));
-      if (!merged) {
-        text(HEX("0", tic), ax + 8, ay + 18, {mono: true, color: same ? C.merge : C.U[0]});
-        text(HEX("2", tic), bx + 8, by + 18, {mono: true, color: same ? C.merge : C.U[2]});
-        if (same) { g.strokeStyle = C.merge; g.lineWidth = 1.2; g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.stroke(); }
-      } else {
-        const f = ease(clamp((tic - 136) / 4, 0, 1));       // universe 2's pages go back to the kernel
-        g.globalAlpha = 1 - f; marine(bx, by, C.U[2]); block(bx + 8, by - 6, 31, C.U[2], q); g.globalAlpha = 1;
-      }
+  dur: (140 - 92) / 10, river: "dim", dim: 0.4, inset: true,
+  draw(_, t) {
+    const tic = Math.min(140, 92 + t * 10), merged = tic >= 136, r = row(SM.own, tic), I = L.inset;
+    g.strokeStyle = C.frame; g.lineWidth = 1; g.strokeRect(I.x + .5, I.y + .5, I.w - 1, I.h - 1);
+    text("a test map", I.x + 8, I.y + 16, {size: 11});
+    const pos = {};
+    for (const s of [0, 1, 2]) {
+      const w = at(SM, s, Math.min(tic, s === 2 ? 135.9 : 1e9)); if (!w) continue;
+      const gone = s === 2 && merged, f = gone ? ease((tic - 136) / 4) : 0;
+      g.globalAlpha = 1 - f; pos[s] = standee(camS, w, C.ink, 4); block(pos[s], s === 2 ? -1 : 1, gone ? 31 : ownOf(r, s), 4); g.globalAlpha = 1;
+    }
+    if (pos[0] && pos[2] && !merged) {
+      const same = HEX(0, tic) === HEX(2, tic);
+      text(HEX(0, tic), pos[0][0] + 8, pos[0][1] + 18, {mono: true, color: same ? C.same : C.ink});
+      text(HEX(2, tic), pos[2][0] + 8, pos[2][1] + 34, {mono: true, color: same ? C.same : C.ink});
     }
     setDetail(tic < 102 ? "Two worlds, two hashes." : !merged ? "Equal hashes from tic 102: one world, kept in two copies." : "Merged at tic 136: 31 pages back to the kernel.");
-    bar(o[3], 3 * TR.n, 3 * TR.n * 1.02);
+    drawSlab(SLAB, 0.35);
+    drawBar(r[3], r[1].length * r[4], r[1].length);
   }
 },
 {
-  title: "32 worlds, 26 MB",
-  detail: "Each square: 4 pages that world alone owns. As copies: 517 MB.",
-  dur: 6,
-  draw(t) {
-    const tic = 3990 * ease(clamp(t / 5.4, 0, 1)), V = view(LV, mapBox()), o = sample(LV, tic), live = o[1];
-    drawMap(LV, V, 0.8);
-    for (const s of live) trail(LV, V, String(s), tic - 240, tic, C.ink, 0.35, 1);
-    for (const s of live) {
-      const p = at(LV, String(s), tic); if (!p) continue;
-      const [x, y] = V.P(p[0], p[1]);
-      marine(x, y, C.ink, 2.6);
-      if (live.length > 1) block(x + 5, y - 3, Math.round(ownOf(o, s) / 4), C.U[1], 1.6, 0.9);
-    }
-    bar(o[3], live.length * o[4], 32 * 4136 * 1.02);
-  }
+  title: "32 worlds, " + MB(RMAX / 1.04),
+  detail: "One square: one page a world alone owns. As copies: " + MB(32 * MEM.n) + ".",
+  dur: 8, T: sweep(FORK2 - 4, KT - 10, 7.5), minExt: 1700, river: true,
+  draw(T) { drawLevel(T, {slab: true}); }
 },
 {
   title: "Collapse: 589 reads",
   detail: "Every object sits at the same address in every world. The survivor reads them all.",
-  dur: 3.4,
-  draw(t) {
-    const tic = 3990 + t * 40, V = view(LV, mapBox()), K = 4000;
-    const before = sample(LV, 3990), o = tic < K ? before : sample(LV, tic);
-    const surv = LV.events.find(e => e[1] === "collapse")[3];
-    drawMap(LV, V, 0.8);
-    const sp = at(LV, String(surv), Math.min(tic, K)), [sx, sy] = V.P(sp[0], sp[1]);
-    const f = ease(clamp((tic - K) / 40, 0, 1));
-    for (const s of before[1]) {
-      const p = at(LV, String(s), Math.min(tic, K)); if (!p) continue;
-      let [x, y] = V.P(p[0], p[1]);
-      if (s !== surv && tic >= K) {
-        g.strokeStyle = C.U[2]; g.globalAlpha = 0.5 * (1 - f * 0.6); g.lineWidth = 1;
-        g.beginPath(); g.moveTo(x, y); g.lineTo(sx, sy); g.stroke(); g.globalAlpha = 1;
-        x = lerp(x, sx, f); y = lerp(y, sy, f);
-      }
-      g.globalAlpha = s === surv ? 1 : 1 - f * 0.9;
-      marine(x, y, s === surv ? C.U[2] : C.ink, s === surv ? 4 : 2.6);
-      if (tic < K + 2) block(x + 5, y - 3, Math.round(ownOf(before, s) / 4), C.U[1], 1.6, 0.9);
-      g.globalAlpha = 1;
-    }
-    bar(o[3], o[1].length * o[4], 32 * 4136 * 1.02);
-  }
+  dur: 4, T: t => KT - 10 + t * 16, minExt: 1700, river: true,
+  draw(T) { drawLevel(T, {slab: true}); }
 },
 {
   title: "Reading copies",
-  detail: "Read with <code>process_vm_readv</code>, a shared page is copied first. One look: 3,894 pages.",
-  dur: 3.2,
-  draw(t) {
-    const f = ease(clamp((t - 0.5) / 2.2, 0, 1)), extra = Math.round(f * (3894 - 27));
-    const {o} = smallScene(60, {own: (s, k) => s === 0 ? k + extra : k});
-    bar(o[3] + extra, 3 * TR.n, 3 * TR.n * 1.02);
+  detail: "<code>process_vm_readv</code> pins what it reads, and Linux copies a shared page before pinning it.",
+  dur: 4, river: "dim", dim: 0.3,
+  draw(_, t) {
+    const f = ease((t - 0.4) / 3), k = Math.floor(f * SM.n), copied = Math.round(f * 3894), r = row(SM.own, 60);
+    drawSlab(SLA); drawSlab(SLB); mark(SLA, Array.from({length: k}, (_, i) => i), C.own);
+    for (const S of [SLA, SLB]) if (k < SM.n) { const [x, y] = cellMid(S, k); g.strokeStyle = C.read; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 6, 0, 7); g.stroke(); }
+    const fs = phone ? 11 : 13;
+    text("process_vm_readv", SLA.x, SLA.y - 10, {mono: true, color: C.ink, size: fs});
+    text("/proc/PID/mem", SLB.x, SLB.y - 10, {mono: true, color: C.ink, size: fs});
+    text(fmt(copied) + " pages copied", SLA.x, SLA.y + SLA.h + 18, {color: C.own, size: fs});
+    text("0 copied", SLB.x, SLB.y + SLB.h + 18, {size: fs});
+    drawBar(r[3] + copied, 3 * r[4], 3);
   }
 },
 {
-  title: "31 pages",
-  detail: "All a world costs. <a href=\"https://github.com/Kodoque1/doom-multiverse\">github.com/Kodoque1/doom-multiverse</a>",
-  dur: 1,
-  draw(t) {
-    const {o} = smallScene(399);
-    bar(o[3], o[1].length * o[4], 3 * TR.n * 1.02);
-  }
+  title: "A world: 84 pages",
+  detail: "78 worlds played this level. First out: tic " + fmt(LV.events.exit[0][0]) + ". Drag the river.",
+  dur: 12, T: sweep(KT + 45, LV.end, 9.5), minExt: 1700, river: true,
+  trail: t => ({T, window: 420 + 12000 * ease((t - 9.5) / 2), fade: true, alpha: 0.5, width: 1.5}),
+  draw(T) { drawLevel(T, {slab: true}); }
 }];
 
 // ------------------------------------------------------------------ driver
@@ -291,34 +543,82 @@ scenes.forEach((s, i) => {
 });
 function go(i) {
   step = clamp(i, 0, scenes.length - 1);
-  t0 = performance.now(); fade = 0;
+  t0 = performance.now(); manual = null; notes = []; noted = new Set();
   const s = scenes[step];
   $("title").textContent = s.title;
   setDetail(s.detail);
-  cv.setAttribute("aria-label", s.title);
+  ov.setAttribute("aria-label", s.title);
   [...$("dots").children].forEach((b, k) => b.setAttribute("aria-current", k === step));
   if (location.hash !== "#" + (step + 1)) try { history.replaceState(null, "", "#" + (step + 1)); } catch (e) {}
 }
 $("prev").onclick = () => go(step - 1);
 $("next").onclick = () => go(step + 1);
-cv.onclick = () => go(step + 1);
 addEventListener("keydown", e => {
   if (e.key === "ArrowRight" || e.key === " " || e.key === "PageDown") { e.preventDefault(); go(step + 1); }
   else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); go(step - 1); }
   else if (e.key === "r" || e.key === "R") go(step);
 });
 addEventListener("hashchange", () => go((parseInt(location.hash.slice(1)) || 1) - 1));
+
+// pointer: drag the river to move through time, point at the slab to read a page, click elsewhere to go on
+const inBox = (b, x, y, pad = 0) => x >= b.x - pad && x <= b.x + b.w + pad && y >= b.y - pad && y <= b.y + b.h + pad;
+let scrubbing = false;
+function local(e) { const r = ov.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+function scrub(x) { manual = clamp((x - L.river.x) / L.river.w, 0, 1) * LV.end; }
+function slabAt(x, y) {
+  if (!inBox(SLAB, x, y)) return -1;
+  const cx = Math.floor((x - SLAB.x) / SLAB.c), cy = Math.floor((y - SLAB.y) / SLAB.c);
+  return cx < 0 || cy < 0 || cx >= SLAB.cols || cy >= SLAB.rows ? -1 : SLAB.grid[cy * SLAB.cols + cx];
+}
+ov.addEventListener("pointerdown", e => {
+  const [x, y] = local(e), s = scenes[step];
+  if (s.river === true && inBox(L.river, x, y, 8)) { scrubbing = true; ov.setPointerCapture(e.pointerId); scrub(x); }
+  else if (s.T && inBox(SLAB, x, y)) hoverPage = slabAt(x, y);
+  else go(step + 1);
+});
+ov.addEventListener("pointermove", e => {
+  const [x, y] = local(e);
+  if (scrubbing) scrub(x); else hoverPage = slabAt(x, y);
+  ov.style.cursor = scenes[step].river === true && inBox(L.river, x, y, 8) ? "ew-resize" : hoverPage >= 0 ? "crosshair" : "pointer";
+});
+ov.addEventListener("pointerup", () => { scrubbing = false; });
+ov.addEventListener("pointerleave", () => { if (!phone) hoverPage = -1; });
+
+let last = performance.now();
 function frame(now) {
-  if (cv.clientWidth !== W || cv.clientHeight !== H) fit();
+  if (ov.clientWidth !== W || ov.clientHeight !== H) fit();
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
   const s = scenes[step];
-  let t = Math.max(0, (now - t0) / 1000);   // the frame's clock can start just before the step
-  if (reduce && !s.loop) t = 999;
-  if (!s.loop) t = Math.min(t, s.dur + 0.001);
-  fade = Math.min(1, fade + 0.08);
-  g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
-  g.globalAlpha = reduce ? 1 : fade;
-  try { s.draw(t); } catch (e) { console.error("step " + (step + 1) + " t=" + t.toFixed(2) + ": " + e.message); }
-  g.globalAlpha = 1;
+  let t = Math.max(0, (now - t0) / 1000);
+  if (reduce && s.dur < 1e8) t = s.dur;
+  t = Math.min(t, s.dur);
+  if (s.T) T = manual != null ? manual : s.T(t);
+  rate = manual != null ? 0 : lerp(rate, Math.abs(T - prevT) / Math.max(dt, 1e-3), 0.3);
+  // the camera keeps the living worlds in frame
+  follow(camL, s.targets ? s.targets() : levelTargets(T), s.box === "full" ? L.full : L.view, s.minExt || 1700, dt);
+  const insetT = Math.min(140, 92 + t * 10);
+  if (s.inset) follow(camS, [0, 1, 2].map(k => at(SM, k, insetT)).filter(Boolean), L.inset, 1500, dt, 0.9);
+  const trail = s.trail ? s.trail(t) : s.T ? trailFor(T) : null, dim = s.dim || 1;
+  g.clearRect(0, 0, W, H);
+  if (gl) {
+    gl.viewport(0, 0, glc.width, glc.height); gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0.043, 0.043, 0.051, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    drawGL(GLV, camL, dim, trail);
+    if (s.inset) {
+      const I = L.inset;
+      gl.enable(gl.SCISSOR_TEST); gl.scissor(I.x * DPR, (H - I.y - I.h) * DPR, I.w * DPR, I.h * DPR);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      drawGL(GSM, camS, 1, {T: insetT, window: 1e9, fade: false, alpha: 0.5, width: 1.5});
+      gl.disable(gl.SCISSOR_TEST);
+    }
+  } else {
+    drawFlat(GLV, camL, dim);
+    if (s.inset) { g.fillStyle = C.bg; g.fillRect(L.inset.x, L.inset.y, L.inset.w, L.inset.h); drawFlat(GSM, camS, 1); }
+  }
+  if (s.box !== "full") { const gr = g.createLinearGradient(0, L.bar.y - 60, 0, L.bar.y - 16); gr.addColorStop(0, "rgba(11,11,13,0)"); gr.addColorStop(1, "rgba(11,11,13,0.9)"); g.fillStyle = gr; g.fillRect(0, L.bar.y - 60, W, H - L.bar.y + 60); }
+  try { s.draw(T, t); } catch (e) { console.error("step " + (step + 1) + ": " + e.message); }
+  if (s.river) drawRiver(T, s.river === true);
+  prevT = T;
   requestAnimationFrame(frame);
 }
 fit();

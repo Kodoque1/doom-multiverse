@@ -3,6 +3,7 @@
 //
 // -mvtrace PREFIX (with -mvmode tree) writes, next to the run's own logs:
 //
+//   (-mvtracedense N: every tic until tic N.)
 //   PREFIX.regions.txt  the writable memory of a universe: one line per mapping
 //                       ("R start end name"), and the addresses of a few objects
 //                       ("S name address size") - the same in every universe
@@ -36,7 +37,7 @@
 #define MVT_MAXREG 64
 
 static struct { uintptr_t a, b; char name[64]; } reg[MVT_MAXREG];
-static int      nreg, npages, every = 35;
+static int      nreg, npages, every = 35, dense_until;
 static FILE    *fregions, *fframes, *fwrites, *fticks, *fcost;
 static uint32_t *frames;            // npages, scratch
 static uint64_t *hashes;            // npages: slot 0's page hashes after the last tic
@@ -46,6 +47,26 @@ static uint8_t  pagebuf[4096];
 int MVT_On(void)
 {
     return fframes != NULL;
+}
+
+// Every tic until `dense`, then every `trace_every` tics.
+void MVT_Dense(int dense)
+{
+    dense_until = dense;
+}
+
+// An object, or an array of them, at the address it has in every universe:
+//   "O kind address size"   "A name address element-size count"
+void MVT_Object(const char *kind, const void *addr, size_t size)
+{
+    if (fregions)
+        fprintf(fregions, "O %s %lx %lu\n", kind, (unsigned long) (uintptr_t) addr, (unsigned long) size);
+}
+
+void MVT_Array(const char *name, const void *addr, size_t elem, int count)
+{
+    if (fregions)
+        fprintf(fregions, "A %s %lx %lu %d\n", name, (unsigned long) (uintptr_t) addr, (unsigned long) elem, count);
 }
 
 int MVT_Init(const char *prefix, int trace_every)
@@ -164,7 +185,7 @@ void MVT_FramesTagged(int tag, int n, const int *slots, const pid_t *pids)
 
 void MVT_Frames(int tic, int n, const int *slots, const pid_t *pids)
 {
-    if (fframes && tic % every == 0)
+    if (fframes && (tic % every == 0 || tic < dense_until))
         MVT_FramesTagged(tic, n, slots, pids);
 }
 
