@@ -15,6 +15,7 @@
 //   -mvrun T                         tics each timeline runs after the fork (default 1050)
 //   -mvmode same|nudge               same: every child gets the same inputs (fidelity)
 //                                    nudge: child i differs in ONE tic, right after the fork
+//                  tree: see mv_tree.c - the bot's decisions fork, equivalent worlds merge
 //   -mvout FILE                      write every record as CSV (tic,child,hash,x,y,health,kills)
 //
 
@@ -314,6 +315,8 @@ void MV_Run(void)
     if ((p = M_CheckParmWithArgs("-mvrun", 1)))       mv_run = atoi(myargv[p + 1]);
     if ((p = M_CheckParmWithArgs("-mvmode", 1)))      mode = myargv[p + 1];
     mv_nudge = !strcmp(mode, "nudge");
+    if (!strcmp(mode, "tree"))
+        MV_Tree();      // never returns: the bot forks the universe at its decisions
 
     mv_recs = mmap(NULL, (size_t)mv_n * mv_run * sizeof(mv_rec_t),
                    PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);

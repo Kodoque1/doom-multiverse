@@ -1,0 +1,564 @@
+//
+// mv_tree.c - the multiverse as a tree: a bot whose decisions fork the universe,
+// and timelines that merge again when they reach equivalent worlds.
+//
+// THE BOT. A waypoint follower that reads the world directly (perfect knowledge
+// is fine for a demo). Its route comes from the map: the MVBOTWP lump written by
+// tools/mkmap.py. It is MEMORYLESS: its whole state is the waypoint it is heading
+// for, which is part of the canonical state below. Two timelines that agree on
+// the canonical state therefore have the same future, which is what makes
+// merging them honest.
+//
+// THE RUNNER. Lockstep, ViZDoom-style: a coordinator process steps every live
+// timeline one tic at a time and handles what they report, in slot order, between
+// tics. So the tree is deterministic no matter how the OS schedules the
+// processes.
+//   - a timeline whose bot reaches a DECISION waypoint is forked, one timeline
+//     per option (the real fork(2), in the timeline's own process);
+//   - one that reaches a JOIN waypoint reports its canonical state; if another
+//     timeline already reached that join in an equivalent world, it merges into
+//     that one and ends;
+//   - one whose marine dies ends there.
+//
+//   -mvmode tree   -mvrun TICS   -mvnomerge (log would-be merges, keep both running)
+//     -mvout PREFIX  (writes PREFIX.pos.csv and PREFIX.events.csv)
+//
+
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <semaphore.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+
+#include "doomdef.h"
+#include "doomstat.h"
+#include "d_player.h"
+#include "d_ticcmd.h"
+#include "g_game.h"
+#include "m_argv.h"
+#include "p_local.h"
+#include "p_mobj.h"
+#include "r_main.h"
+#include "r_state.h"
+#include "w_wad.h"
+#include "z_zone.h"
+#include "i_system.h"
+#include "mv.h"
+
+// ================================================================ the bot
+
+#define WP_MAX   128
+#define WP_NEXT  8
+
+typedef struct
+{
+    int  x, y;
+    char kind;                  // '-', 'D' decision, 'J' join, 'E' end
+    int  n;
+    int  next[WP_NEXT];
+} wp_t;
+
+static wp_t wp[WP_MAX];
+static int  nwp;
+
+// the bot's whole state
+static int  bot_wp;             // the waypoint it is heading for
+static int  bot_waiting;        // at a decision, waiting to be forked
+
+static void bot_load(void)
+{
+    int lump = W_CheckNumForName("MVBOTWP");
+    char *text, *line, *save;
+    int len;
+
+    if (lump < 0)
+        I_Error("mv: this map has no MVBOTWP lump (build it with tools/mkmap.py)");
+    len = W_LumpLength(lump);
+    text = malloc(len + 1);
+    memcpy(text, W_CacheLumpNum(lump, PU_STATIC), len);
+    text[len] = 0;
+
+    for (line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
+    {
+        int id, x, y, off, k;
+        char kind;
+        char *p;
+
+        if (sscanf(line, "%d %d %d %c%n", &id, &x, &y, &kind, &off) < 4 || id < 0 || id >= WP_MAX)
+            continue;
+        wp[id].x = x;
+        wp[id].y = y;
+        wp[id].kind = kind;
+        wp[id].n = 0;
+        p = line + off;
+        while (wp[id].n < WP_NEXT && sscanf(p, "%d%n", &k, &off) == 1)
+        {
+            wp[id].next[wp[id].n++] = k;
+            p += off;
+        }
+        if (id + 1 > nwp)
+            nwp = id + 1;
+    }
+    free(text);
+    bot_wp = 0;
+    bot_waiting = 0;
+}
+
+// A visible, living monster to shoot at: the nearest one.
+static mobj_t *bot_target(mobj_t *mo)
+{
+    thinker_t *th;
+    mobj_t *best = NULL;
+    fixed_t bestd = 1600 * FRACUNIT;
+
+    for (th = thinkercap.next; th != &thinkercap; th = th->next)
+    {
+        mobj_t *m;
+        fixed_t d;
+
+        if (th->function.acp1 != (actionf_p1) P_MobjThinker)
+            continue;
+        m = (mobj_t *) th;
+        if (!(m->flags & MF_COUNTKILL) || m->health <= 0)
+            continue;
+        d = P_AproxDistance(m->x - mo->x, m->y - mo->y);
+        if (d < bestd && P_CheckSight(mo, m))
+        {
+            bestd = d;
+            best = m;
+        }
+    }
+    return best;
+}
+
+static short bot_turn(mobj_t *mo, fixed_t x, fixed_t y, int *aligned_deg)
+{
+    angle_t want = R_PointToAngle2(mo->x, mo->y, x, y);
+    int32_t delta = (int32_t)(want - mo->angle);
+    int turn = delta >> 16;
+
+    *aligned_deg = abs((int)((int64_t)delta * 180 / 0x80000000LL));
+    if (turn > 1280) turn = 1280;
+    if (turn < -1280) turn = -1280;
+    return (short) turn;
+}
+
+enum { EV_NONE, EV_DECISION, EV_JOIN, EV_DEAD };
+
+// One tic of the bot. Returns what happened at this tic's waypoint, if anything.
+static int bot_think(ticcmd_t *cmd)
+{
+    mobj_t *mo = players[0].mo;
+    mobj_t *t;
+    int deg;
+
+    memset(cmd, 0, sizeof(*cmd));
+    if (players[0].health <= 0)
+        return EV_DEAD;
+
+    t = bot_target(mo);
+    if (t)
+    {
+        // stand and shoot: turn to it, fire once lined up
+        cmd->angleturn = bot_turn(mo, t->x, t->y, &deg);
+        if (deg < 4)
+            cmd->buttons |= BT_ATTACK;
+        return EV_NONE;
+    }
+    if (bot_waiting || nwp == 0)
+        return EV_NONE;
+
+    {
+        wp_t *w = &wp[bot_wp];
+        fixed_t tx = w->x * FRACUNIT, ty = w->y * FRACUNIT;
+
+        if (P_AproxDistance(tx - mo->x, ty - mo->y) < 40 * FRACUNIT)
+        {
+            switch (w->kind)
+            {
+                case 'D':
+                    bot_waiting = 1;
+                    return EV_DECISION;
+                case 'E':
+                    return EV_NONE;     // arrived: hold the room
+                case 'J':
+                    bot_wp = w->next[0];
+                    return EV_JOIN;
+                default:
+                    bot_wp = w->next[0];
+                    return EV_NONE;
+            }
+        }
+        cmd->angleturn = bot_turn(mo, tx, ty, &deg);
+        cmd->forwardmove = deg < 35 ? 0x32 : 0x10;
+    }
+    return EV_NONE;
+}
+
+static void bot_take(int option)
+{
+    wp_t *w = &wp[bot_wp];
+
+    if (option < w->n)
+        bot_wp = w->next[option];
+    bot_waiting = 0;
+}
+
+// ================================================================ canonical state
+//
+// What makes two worlds "the same" for a merge: EVERYTHING except the clock.
+// The bot's state, the player, every mobj exactly (position, momentum, angle,
+// state and its remaining tics, health, flags, target), the random-number
+// position, every floor and ceiling. Not decorations (below). Two timelines equal on this have the same
+// future tic for tic, so merging them loses nothing - and -mvnomerge exists to
+// check that claim rather than trust it.
+//
+// (A looser equivalence - ignoring the marine's exact position - was tried first
+// and measured: the merged timeline's real future drifted up to 578 units from
+// the survivor's and killed at different tics. Same outcome, different history.
+// The map now rejoins corridors through a teleporter instead, which delivers the
+// marine to one exact spot, and the equivalence is exact.)
+
+extern int prndindex;
+
+static uint32_t cn_fnv(uint32_t h, const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    while (n--)
+    {
+        h ^= *b++;
+        h *= 16777619U;
+    }
+    return h;
+}
+
+#define CH(v) (h = cn_fnv(h, &(v), sizeof(v)))
+
+static uint32_t mv_canon(void)
+{
+    uint32_t h = 2166136261U;
+    player_t *p = &players[0];
+    thinker_t *th;
+    int i;
+
+    CH(bot_wp); CH(bot_waiting); CH(prndindex);
+    CH(p->health); CH(p->armorpoints); CH(p->armortype); CH(p->readyweapon);
+    CH(p->pendingweapon); CH(p->weaponowned); CH(p->ammo); CH(p->maxammo);
+    CH(p->cards); CH(p->powers); CH(p->killcount); CH(p->itemcount);
+    CH(p->viewz); CH(p->viewheight); CH(p->deltaviewheight); CH(p->bob);
+    CH(p->attackdown); CH(p->refire); CH(p->damagecount); CH(p->bonuscount);
+    for (i = 0; i < NUMPSPRITES; i++)
+    {
+        int st = p->psprites[i].state ? (int)(p->psprites[i].state - states) : -1;
+        CH(st); CH(p->psprites[i].tics); CH(p->psprites[i].sx); CH(p->psprites[i].sy);
+    }
+    for (th = thinkercap.next; th != &thinkercap; th = th->next)
+    {
+        mobj_t *m;
+        int st;
+
+        if (th->function.acp1 != (actionf_p1) P_MobjThinker)
+            continue;
+        m = (mobj_t *) th;
+        // Decorations - teleport fog, puffs - touch nothing and draw no random
+        // numbers while they live; the fog left at a corridor's exit is the one
+        // thing two mirrored arrivals differ by (measured). Everything that can
+        // interact counts.
+        if (!m->player && !(m->flags & (MF_SOLID | MF_SHOOTABLE | MF_SPECIAL
+                                        | MF_MISSILE | MF_COUNTKILL)))
+            continue;
+        st = (int)(m->state - states);
+        CH(m->type); CH(m->x); CH(m->y); CH(m->z); CH(m->momx); CH(m->momy); CH(m->momz);
+        CH(m->angle); CH(m->health); CH(m->flags); CH(m->tics); CH(st);
+        CH(m->movedir); CH(m->movecount); CH(m->reactiontime); CH(m->threshold);
+        CH(m->target); CH(m->tracer); CH(m->floorz); CH(m->ceilingz);
+    }
+    for (i = 0; i < numsectors; i++)
+    {
+        CH(sectors[i].floorheight); CH(sectors[i].ceilingheight);
+        CH(sectors[i].lightlevel); CH(sectors[i].soundtarget);
+    }
+    return h;
+}
+
+// ================================================================ the runner
+
+#define MV_SLOTS 2048
+
+enum { CMD_STEP, CMD_FORK, CMD_EXIT };
+
+typedef struct
+{
+    sem_t    go;
+    int      cmd, fork_k, fork_base;       // coordinator -> timeline
+    int      event;                        // timeline -> coordinator
+    uint32_t canon;
+    int      wp, x, y, health, kills;
+} mv_slot_t;
+
+typedef struct
+{
+    sem_t     done;
+    mv_slot_t s[MV_SLOTS];
+} mv_shared_t;
+
+static mv_shared_t *S;
+static int          mv_nomerge;   // -mvnomerge: report merges, do not perform them
+static ticcmd_t     tree_cmds[MAXPLAYERS];
+
+static void tl_publish(int me, int event)
+{
+    mv_slot_t *s = &S->s[me];
+    mobj_t *mo = players[0].mo;
+
+    s->event = event;
+    s->wp = bot_wp;
+    s->x = mo->x >> FRACBITS;
+    s->y = mo->y >> FRACBITS;
+    s->health = players[0].health;
+    s->kills = players[0].killcount;
+    s->canon = mv_canon();      // every tic: the log carries it, so merges can be audited
+}
+
+// The life of one timeline: wait for the coordinator, do what it says.
+static void tl_loop(int me)
+{
+    for (;;)
+    {
+        mv_slot_t *s = &S->s[me];
+        int i, event;
+
+        sem_wait(&s->go);
+        switch (s->cmd)
+        {
+            case CMD_EXIT:
+                _exit(0);
+
+            case CMD_FORK:
+                // One universe becomes k. Child i takes option i; this process
+                // keeps option 0. Only this process answers the command: the
+                // children start by waiting for their first step.
+                for (i = 1; i < s->fork_k; i++)
+                {
+                    pid_t pid = fork();
+
+                    if (pid < 0)
+                        I_Error("mv: fork failed");
+                    if (pid == 0)
+                    {
+                        me = s->fork_base + i - 1;
+                        bot_take(i);
+                        tl_publish(me, EV_NONE);
+                        goto next;
+                    }
+                }
+                bot_take(0);
+                tl_publish(me, EV_NONE);
+                sem_post(&S->done);
+                break;
+
+            case CMD_STEP:
+                event = bot_think(&tree_cmds[0]);
+                if (event != EV_DEAD)
+                {
+                    netcmds = tree_cmds;
+                    G_Ticker();
+                    gametic++;
+                }
+                if (players[0].health <= 0)
+                    event = EV_DEAD;
+                tl_publish(me, event);
+                sem_post(&S->done);
+                break;
+        }
+    next:
+        ;
+    }
+}
+
+// ---------------------------------------------------------------- coordinator
+
+typedef struct { int wp; uint32_t canon; int slot; } join_t;
+
+void MV_Tree(void)
+{
+    static int  live[MV_SLOTS], parent[MV_SLOTS];
+    static join_t joins[MV_SLOTS];
+    int nslots = 1, njoins = 0, tic, p, i, run = 1400;
+    int forks = 0, merges = 0, deaths = 0, peak = 1;
+    FILE *fpos = NULL, *fev = NULL;
+
+    if ((p = M_CheckParmWithArgs("-mvrun", 1)))
+        run = atoi(myargv[p + 1]);
+    mv_nomerge = M_CheckParm("-mvnomerge") > 0;
+    if ((p = M_CheckParmWithArgs("-mvout", 1)))
+    {
+        char path[512];
+        snprintf(path, sizeof(path), "%s.pos.csv", myargv[p + 1]);
+        fpos = fopen(path, "w");
+        snprintf(path, sizeof(path), "%s.events.csv", myargv[p + 1]);
+        fev = fopen(path, "w");
+        if (fpos) fprintf(fpos, "tic,slot,x,y,health,kills,state\n");
+        if (fev) fprintf(fev, "tic,event,slot,other,wp\n");
+    }
+
+    bot_load();
+
+    S = mmap(NULL, sizeof(*S), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (S == MAP_FAILED)
+        I_Error("mv: no shared memory");
+    sem_init(&S->done, 1, 0);
+    for (i = 0; i < MV_SLOTS; i++)
+        sem_init(&S->s[i].go, 1, 0);
+
+    // Timelines fork from timelines, so most of them are not this process's
+    // children: become their reaper anyway.
+    prctl(PR_SET_CHILD_SUBREAPER, 1);
+
+    // Slot 0: the trunk. This process stays out of the game from here on.
+    if (fork() == 0)
+    {
+        tl_publish(0, EV_NONE);
+        tl_loop(0);
+    }
+    live[0] = 1;
+    parent[0] = -1;
+    if (fev) fprintf(fev, "0,start,0,-1,0\n");
+
+    for (tic = 0; tic < run; tic++)
+    {
+        int n = 0, s;
+
+        for (s = 0; s < nslots; s++)
+            if (live[s])
+            {
+                S->s[s].cmd = CMD_STEP;
+                sem_post(&S->s[s].go);
+                n++;
+            }
+        if (!n)
+            break;
+        while (n--)
+            sem_wait(&S->done);
+
+        for (s = 0; s < nslots; s++)
+        {
+            mv_slot_t *sl = &S->s[s];
+
+            if (!live[s])
+                continue;
+            if (fpos)
+                fprintf(fpos, "%d,%d,%d,%d,%d,%d,%08x\n", tic, s, sl->x, sl->y, sl->health, sl->kills, sl->canon);
+
+            switch (sl->event)
+            {
+                case EV_DEAD:
+                    deaths++;
+                    if (fev) fprintf(fev, "%d,death,%d,-1,%d\n", tic, s, sl->wp);
+                    live[s] = 0;
+                    sl->cmd = CMD_EXIT;
+                    sem_post(&sl->go);
+                    break;
+
+                case EV_JOIN:
+                {
+                    int j, into = -1;
+
+                    for (j = 0; j < njoins; j++)
+                        if (joins[j].wp == sl->wp && joins[j].canon == sl->canon
+                            && live[joins[j].slot])
+                            into = joins[j].slot;
+                    if (into >= 0 && mv_nomerge)
+                    {
+                        // the check mode: log what WOULD merge, let both run on
+                        if (fev) fprintf(fev, "%d,would_merge,%d,%d,%d\n", tic, s, into, sl->wp);
+                    }
+                    else if (into >= 0)
+                    {
+                        merges++;
+                        if (fev) fprintf(fev, "%d,merge,%d,%d,%d\n", tic, s, into, sl->wp);
+                        live[s] = 0;
+                        sl->cmd = CMD_EXIT;
+                        sem_post(&sl->go);
+                    }
+                    else
+                    {
+                        joins[njoins].wp = sl->wp;
+                        joins[njoins].canon = sl->canon;
+                        joins[njoins].slot = s;
+                        njoins++;
+                        if (fev) fprintf(fev, "%d,join,%d,-1,%d\n", tic, s, sl->wp);
+                    }
+                    break;
+                }
+
+                case EV_DECISION:
+                {
+                    int k = wp[sl->wp].n, c;
+
+                    if (k < 2 || nslots + k - 1 > MV_SLOTS)
+                    {
+                        sl->cmd = CMD_FORK;     // no room: take option 0 alone
+                        sl->fork_k = 1;
+                        sl->fork_base = nslots;
+                        sem_post(&sl->go);
+                        sem_wait(&S->done);
+                        break;
+                    }
+                    sl->cmd = CMD_FORK;
+                    sl->fork_k = k;
+                    sl->fork_base = nslots;
+                    sem_post(&sl->go);
+                    sem_wait(&S->done);
+                    forks++;
+                    for (c = 1; c < k; c++)
+                    {
+                        live[nslots] = 1;
+                        parent[nslots] = s;
+                        if (fev) fprintf(fev, "%d,fork,%d,%d,%d\n", tic, s, nslots, sl->wp);
+                        nslots++;
+                    }
+                    break;
+                }
+            }
+        }
+
+        {
+            int now = 0;
+            for (s = 0; s < nslots; s++)
+                now += live[s];
+            if (now > peak)
+                peak = now;
+        }
+        while (waitpid(-1, NULL, WNOHANG) > 0)
+            ;
+    }
+
+    {
+        int s, alive = 0;
+
+        for (s = 0; s < nslots; s++)
+            if (live[s])
+            {
+                alive++;
+                if (fev) fprintf(fev, "%d,end,%d,-1,%d\n", tic, s, S->s[s].wp);
+                printf("  timeline %d (from %d): health %d, kills %d, at waypoint %d\n",
+                       s, parent[s], S->s[s].health, S->s[s].kills, S->s[s].wp);
+                S->s[s].cmd = CMD_EXIT;
+                sem_post(&S->s[s].go);
+            }
+        printf("tree: %d tics, %d timelines created, %d forks, %d merges, %d deaths, "
+               "%d alive at the end (peak %d)\n", tic, nslots, forks, merges, deaths, alive, peak);
+    }
+    if (fpos) fclose(fpos);
+    if (fev) fclose(fev);
+    while (wait(NULL) > 0)
+        ;
+    fflush(stdout);
+    exit(0);
+}
