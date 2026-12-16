@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>When two worlds become one · Doom multiverse</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;padding:0 5vw 36px;max-width:1260px;background:#0b0b0d;color:#ece9e4;font:16px/1.5 system-ui,sans-serif;color-scheme:dark}
+header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header,.row,small{font:13px/1.5 ui-monospace,monospace;color:#b5b6be}
+header{padding:22px 0;border-bottom:1px solid #33343b;letter-spacing:.08em}
+main{display:grid;grid-template-columns:1.55fr 1fr;gap:5%;align-items:center;margin:4vh 0}
+canvas{display:block;width:100%;height:clamp(280px,49vh,540px)}
+h1{font-size:clamp(32px,3.8vw,56px);line-height:1.05;letter-spacing:-.045em;margin:16px 0}
+p{color:#c3c4cb;margin:14px 0}
+b,small,a,summary{color:#99c4ff}
+#metric{color:#f5b23a;font:600 clamp(18px,2vw,26px)/1.4 ui-monospace,monospace}
+#legend{min-height:3em;display:block;color:#b5b6be}
+button,summary,input{cursor:pointer}
+button{color:inherit;background:#1a1b20;border:1px solid #41434b;font:inherit;border-radius:6px;padding:9px 16px}
+button:disabled{opacity:.35;cursor:default}
+#next{background:#a9cdff;color:#101823}
+input{flex:1;min-width:0;accent-color:#99c4ff}
+nav,details{border-top:1px solid #33343b;padding:16px 0}
+details{max-width:76ch}
+#play{width:85px;padding:7px;font-size:14px}
+@media(max-width:760px){main{display:flex;flex-direction:column;align-items:stretch;margin:12px 0;gap:10px}canvas{height:31svh;min-height:180px}header{font-size:11px;padding:12px 0}h1{margin:6px 0;font-size:30px}p{margin:8px 0;font-size:15px}#legend{min-height:0}nav{padding:10px 0}}
+</style>
+<header><span>DOOM / MULTIVERSE</span><span id="chapter"></span></header>
+<main>
+<section>
+<canvas id="c" role="img"></canvas>
+<div class="row"><button id="play">Pause</button><input id="time" type="range" aria-label="Game tic" step="1"><output id="clock"></output></div>
+</section>
+<article aria-live="polite">
+<small id="where"></small><h1 id="title"></h1><p id="copy"></p>
+<div id="metric"></div><p id="note"></p>
+</article>
+</main>
+<nav aria-label="Chapters"><button id="prev">← Back</button><span id="number"></span><button id="next">Next →</button></nav>
+<small id="legend"></small>
+<details><summary>How the numbers were measured</summary>
+<p>Each dot follows a recorded bot. Doom runs at 35 tics per second. Playback speed varies by chapter. Positions on MAP01 are sampled every six tics and interpolated. A line through a teleporter connects samples.</p>
+<p>The tracer fixes a list of private writable regions in the first process. It reads Linux pagemap entries and counts each distinct nonzero physical frame once across live worlds. One frame here is 4 KiB. This excludes other mappings, kernel overhead and the coordinator. A private square means no other live world showed that frame at the same page index.</p>
+<p>Memory samples come every tic on Diamond and every 35 on MAP01. The display holds the last sample. The separate-copy estimate multiplies live worlds by the largest resident page count among them. Divide by 256 to convert pages to MiB.</p>
+<p>The state comparison uses a 32-bit fingerprint of selected game state, including the bot, player, interacting objects and random-number position. It omits the clock and some effects. A match is evidence of equivalence, not proof of byte-for-byte identity.</p>
+<a href="underneath.html">Original explainer</a> · <a href="https://github.com/Kodoque1/doom-multiverse/blob/main/MULTIVERSE.md">Experiment notes</a>
+</details>
+<script>
+const DATA = /*DATA*/null;
+const {small: SM, level: LV} = DATA.paths;
+const cv = document.getElementById("c"), g = cv.getContext("2d");
+const C = {bg:"#0b0b0d", ink:"#ece9e4", mute:"#8d8880", wall:"#4a4a52", door:"#26262b",
+  U:["#f2f2f2", "#f5b23a", "#8fb8ff"], merge:"#3ccf6e", page:"#2e2e34", flash:"#ffffff"};
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let W = 0, H = 0, step = 0;
+
+
+const lerp = (a, b, x) => a + (b - a) * x;
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+function fit() {
+  const r = devicePixelRatio || 1;
+  W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = Math.round(W * r); cv.height = Math.round(H * r);
+  g.setTransform(r, 0, 0, r, 0, 0);
+}
+function view(run, box) {
+  const [x0, y0, x1, y1] = run.bounds, rot = box.w > box.h;
+  const mw = rot ? y1 - y0 : x1 - x0, mh = rot ? x1 - x0 : y1 - y0;
+  const s = Math.min(box.w / mw, box.h / mh), ox = box.x + (box.w - mw * s) / 2, oy = box.y + (box.h - mh * s) / 2;
+  return {s, P: rot ? (x, y) => [ox + (y - y0) * s, oy + (x - x0) * s]
+                    : (x, y) => [ox + (x - x0) * s, oy + (y1 - y) * s]};
+}
+function drawMap(run, V, alpha = 1) {
+  g.globalAlpha = alpha; g.lineWidth = 1;
+  for (const [list, col] of [[run.doors, C.door], [run.walls, C.wall]]) {
+    g.strokeStyle = col; g.beginPath();
+    for (let i = 0; i < list.length; i += 4) {
+      const [a, b] = V.P(list[i], list[i + 1]), [c, d] = V.P(list[i + 2], list[i + 3]);
+      g.moveTo(a, b); g.lineTo(c, d);
+    }
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+}
+// where universe s's marine is at (fractional) tic t, or null
+function at(run, s, t) {
+  const tr = run.tracks[s];
+  if (!tr) return null;
+  const k = (t - tr.t0) / run.every, n = tr.xy.length / 2;
+  if (k < 0 || k > n - 1 + 0.999) return null;
+  const i = Math.min(n - 1, Math.floor(k)), j = Math.min(n - 1, i + 1), f = k - Math.floor(k);
+  return [lerp(tr.xy[2 * i], tr.xy[2 * j], f), lerp(tr.xy[2 * i + 1], tr.xy[2 * j + 1], f)];
+}
+function trail(run, V, s, ta, tb, color, alpha, width) {
+  const tr = run.tracks[s]; if (!tr) return;
+  g.strokeStyle = color; g.globalAlpha = alpha; g.lineWidth = width || 1.4; g.beginPath();
+  let first = true;
+  for (let t = Math.max(ta, tr.t0); t <= tb; t += run.every) {
+    const p = at(run, s, t); if (!p) break;
+    const [x, y] = V.P(p[0], p[1]);
+    first ? g.moveTo(x, y) : g.lineTo(x, y); first = false;
+  }
+  g.stroke(); g.globalAlpha = 1;
+}
+// the memory sample at or before tic t: [tic, slots, own pages per slot, physical pages, pages per world]
+function sample(run, t) {
+  let lo = 0, hi = run.own.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; run.own[m][0] <= t ? lo = m : hi = m - 1; }
+  return run.own[lo];
+}
+function ownOf(o, s) { const k = o[1].indexOf(s); return k < 0 ? 0 : o[2][k]; }
+
+// A world's own pages, as a block of squares beside its marine.
+function block(x, y, count, color, q, alpha = 1) {
+  if (count <= 0) return;
+  const cols = Math.max(4, Math.ceil(Math.sqrt(count * 1.6))), u = q + Math.max(0.5, q * 0.3);
+  g.globalAlpha *= alpha; g.fillStyle = color;
+  for (let i = 0; i < count; i++) g.fillRect(x + (i % cols) * u, y - Math.floor(i / cols) * u - q, q, q);
+  g.globalAlpha = 1;
+}
+function marine(x, y, color, r = 4) { g.fillStyle = color; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
+
+const $ = id => document.getElementById(id);
+const fmt = n => n.toLocaleString("en-US");
+const chapters = [
+  [SM, 0, 100, 6500, "One choice, three worlds",
+   "Doom runs 35 steps, or tics, per second. At tic 17 a bot reaches a junction. Linux forks the running game so it can try all three corridors. Each dot is a separate process.",
+   "The processes share memory until a write needs a private copy. Watch how little the frame count grows from 3,908.",
+   "Each square beside a dot is one private page. The amber bot takes the middle route and picks up armor."],
+  [SM, 93, 135, 4800, "Two routes, one future",
+   "The outer routes lead to the same teleporter. It resets position, direction and momentum. At tic 102 the two game fingerprints agree.",
+   "Once the dots overlap, both processes keep running. Linux has no reason to combine them just because the games agree.",
+   "The two codes compare the outer routes. The amber route still carries armor."],
+  [SM, 102, 140, 5400, "The wait lasts 34 tics",
+   "Almost a second passes before the next merge check. At tic 136 the coordinator retires the duplicate. The armored bot continues separately.",
+   "The count falls from 3,970 to 3,939 frames. Those 31 frames amount to 124 KiB. By tic 399 each remaining world has 32 private pages.",
+   "Drag across tic 136 to see the merge. The count covers the tracked regions across all live worlds."],
+  [LV, 0, 3780, 7500, "32 worlds in 26.41 MiB",
+   "On Freedoom 2, MAP01, the bot explores a much larger level. At the highest recorded frame count, 32 worlds share 6,762 physical frames.",
+   "At tic 3,780 the largest world maps 4,138 resident pages. Giving all 32 a separate copy that size would take 517.25 MiB.",
+   "White dots follow bots from the last memory sample. Trails show recent movement. Memory updates once per game second."],
+  [LV, 3990, 4025, 4200, "One survivor, many histories",
+   "At tic 4,000 the worlds still disagree. The coordinator chooses one by kills, then health. It combines monster deaths and the rooms the bots visited.",
+   "The samples bracketing collapse show 6,750 frames at tic 3,990 and 4,138 at tic 4,025. The survivor can fork again.",
+   "Blue marks the survivor. The dots change at the collapse event. The memory counter updates at the next recorded sample."]
+];
+const survivor = LV.events.find(e => e[1] === "collapse")[3];
+let start, playing, animation;
+function draw(t) {
+  const [run] = chapters[step], row = sample(run, t);
+  const [when, slots, , frames] = row;
+  const V = view(run, {x: 26, y: 25, w: W-52, h: H-50});
+  g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+  drawMap(run, V);
+  const ids = step === 4 && t >= 4000 ? [survivor] : slots;
+  for (const id of ids) {
+    const color = run === SM ? C.U[id] : step === 4 && id === survivor ? C.U[2] : C.ink;
+    trail(run, V, id, run === SM ? 0 : t-270, t, color, run === SM ? .85 : .45, 2);
+    const p = at(run, id, t);
+    if (!p) continue;
+    const [x,y] = V.P(...p);
+    marine(x,y,color,5);
+    if (run === SM && slots.length > 1) {
+      // Keep both private-page blocks visible when the outer paths coincide.
+      block(x + (id === 2 ? -38 : 9), id === 1 ? y+26 : y-5, ownOf(row,id), color, 3);
+    }
+  }
+  $("time").value = t;
+  $("clock").textContent = "tic " + fmt(t);
+  let metric = fmt(frames) + " frames · " + slots.length + (slots.length === 1 ? " world" : " worlds");
+  if (step === 1) {
+    const a = SM.hash[0][t], b = SM.hash[2][t];
+    metric = a + (a === b ? " = " : " ≠ ") + b;
+  }
+  if (step === 3) metric = (frames/256).toFixed(2) + " MiB · " + slots.length + " worlds";
+  if (step === 4) metric = fmt(frames) + " frames @ " + fmt(when);
+  $("metric").textContent = metric;
+  cv.setAttribute("aria-label", chapters[step][4] + ". Tic " + t + ". " + metric);
+}
+function pause() {
+  cancelAnimationFrame(animation);
+  playing = false;
+  $("play").textContent = $("time").value === $("time").max ? "Replay" : "Play";
+}
+function play() {
+  const [,lo,hi,duration] = chapters[step];
+  const from = +$("time").value === hi ? lo : +$("time").value;
+  start = performance.now() - duration*(from-lo)/(hi-lo);
+  playing = true;
+  $("play").textContent = "Pause";
+  function frame(now) {
+    const t = lo + Math.floor((hi-lo)*clamp((now-start)/duration,0,1));
+    draw(t);
+    if (t === hi) pause();
+    else animation = requestAnimationFrame(frame);
+  }
+  animation = requestAnimationFrame(frame);
+}
+function go(i) {
+  pause();
+  step = clamp(i,0,chapters.length-1);
+  const [run,lo,hi,,title,copy,note,legend] = chapters[step];
+  $("time").min = lo; $("time").max = hi;
+  $("chapter").textContent = run === SM ? "DIAMOND" : "FREEDOOM 2 / MAP01";
+  $("where").textContent = "TICS " + fmt(lo) + "–" + fmt(hi);
+  $("title").textContent = title;
+  $("copy").textContent = copy;
+  $("note").textContent = note;
+  $("legend").textContent = legend;
+  $("number").textContent = (step+1) + " / " + chapters.length;
+  $("prev").disabled = step === 0;
+  $("next").textContent = step === chapters.length-1 ? "Restart" : "Next →";
+  draw(reduce ? hi : lo);
+  if (reduce) pause(); else play();
+}
+$("play").onclick = () => playing ? pause() : play();
+$("time").oninput = e => { draw(+e.target.value); pause(); };
+$("prev").onclick = () => go(step-1);
+$("next").onclick = () => go((step+1)%chapters.length);
+addEventListener("keydown", e => {
+  if (e.target === $("time")) return;
+  if (e.key === "ArrowRight") go(step+1);
+  if (e.key === "ArrowLeft") go(step-1);
+});
+addEventListener("resize", () => { fit(); draw(+$("time").value); });
+fit(); go(0);
+</script>
+</html>

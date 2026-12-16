@@ -210,6 +210,8 @@ to do, what it can and cannot reach.
 
 ## Underneath: what the kernel does (measured)
 
+[Alternate explainer](viewer/afterimage.html) · [Review and measurement limits](viewer/REVIEW.md)
+
 `-mvtrace PREFIX` records, beside the run's own logs, the physical frame behind
 every writable page of every universe (from `/proc/PID/pagemap`), the pages one
 universe writes each tic (by hashing them), page faults and time per tic, and the
