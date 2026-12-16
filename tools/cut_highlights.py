@@ -5,7 +5,7 @@
 
 DIRLOG is the director's log (-mvdirlog), RUN_PREFIX the run's logs (-mvout).
 The recording has one frame per tic. The reel keeps, in order:
-  - the opening, through the first fork
+  - the first three seconds, then the first fork (from two seconds before it)
   - the first time the automap opens on more than one world
   - the best screen shots (default 6): the runs where the watched marine has a
     screen in view, ranked by how big the screen gets, each cut around that
@@ -29,8 +29,9 @@ def main():
     segs = []
 
     first_fork = min(int(e["tic"]) for e in events if e["event"] == "fork")
-    segs.append((0, first_fork + 126))
-    maps = [r[0] for r in rows if r[3]]
+    segs.append((0, 105))
+    segs.append((max(0, first_fork - 70), first_fork + 126))
+    maps = [r[0] for r in rows if r[3] and r[0] > first_fork]
     if maps:
         a = maps[0]
         b = a

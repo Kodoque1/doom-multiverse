@@ -159,10 +159,14 @@ It plays the level the way a player does:
 - **The exit:** it goes for the exit switch only once nothing else is reachable,
   and never gives it up for good.
 
-Goals are rooms it has not seen and switches it has not pressed.
+Goals are rooms it has not seen and switches it has not pressed. A room is seen
+the way a player sees it, not by stepping into it: any floor within 384 units that
+Doom's own sight check reaches (closed doors block it), and any room whose
+doorway it stands within 28 units of (a wall niche, a pit's edge). On the way it
+grabs what it needs in plain view: ammo, health while hurt, armour, weapons.
 
-- **Doubt forks it.** When the two best goals are about as near as each other but
-  lie in different directions, the bot hesitates for 40 tics (a slow look down
+- **Doubt forks it.** When the runner-up is at most about twice as far as the
+  best goal and lies in a different direction, the bot hesitates for 40 tics (a slow look down
   one way, then down the other), and then the universe forks, one timeline per
   choice.
 - **It knows it diverged.** Each copy remembers which way it went and leaves the
@@ -173,15 +177,48 @@ Goals are rooms it has not seen and switches it has not pressed.
   same address in every timeline. The ancestor reads every sibling's memory and
   the survivor inherits it: it remembers rooms it never walked through.
 
-**How it moves.** Each tic the bot decides where to go and where to look; one
-motor turns that into Doom's inputs. The body walks towards where it is going,
-forward and sideways at once (Doom lets a player strafe), so it never stops to
-turn. The view turns towards where it looks, easing in and out like a mouse.
-Where it goes is a carrot: the farthest point along its route that it can reach
-in a straight line through every portal on the way, so it cuts corners where the
-rooms allow and its aim slides instead of jumping. Passing a screen (below), it
-stops for a second to look at it, then walks on slowly, still looking. All of
-this state is in the bot's memory, so it is hashed and forked with the world.
+**How it moves: fitted to people.** Each tic the bot decides where to go and
+where to look; one motor turns that into Doom's inputs. The motor is fitted to
+the four demos that players recorded for Freedoom's own attract mode
+(`DEMO1`-`DEMO4` in the IWAD, 7.4 minutes of ordinary play, not speedruns). A
+Doom demo is nothing but the player's inputs, tic by tic, the same inputs the bot
+produces, so `tools/demostats.py` measures both the same way:
+
+- **A player holds the view still and turns in sweeps.** A sweep takes about 1.5
+  times the square root of its angle in tics (90 degrees: 14 tics) and peaks at
+  about twice its average speed: a minimum-jerk movement. The bot's sweeps follow
+  that curve. Small errors are left alone for a moment, then fixed in one go.
+- **Reaction time.** A new place to look is taken up only once it has stayed new
+  for 6 tics (3 when aiming), so a target that flickers never moves the view. A
+  sweep once launched is finished before anything new is looked at.
+- **It looks where it is going, not at its feet:** at a point within 96 units it
+  looks far along its way instead, and near a corner it looks into the turn (at
+  most 60 degrees off the way it walks).
+- **It turns, then walks.** Going more than 60 degrees off the way it faces, it
+  slows; behind it, it stops and turns first, so it seldom walks backwards.
+- **Turning round costs:** a goal whose way leaves behind it counts up to 256
+  units farther, so it keeps going roughly the way it faces.
+
+The body walks towards where it is going, forward and sideways at once. Where it
+goes is a carrot: the farthest point along its route that it can reach in a
+straight line through every portal on the way, keeping 16 units (half a marine)
+from both ends of each portal. Passing a screen (below), it stops for a second to
+look at it, then walks on slowly, still looking. All of this state is in the
+bot's memory, so it is hashed and forked with the world.
+
+Measured with `tools/demostats.py` over every timeline of the MAP01 run, against
+the four human demos ("wiggle": the view reversing within a quarter of a second,
+counted on turns rounded the way a vanilla demo stores them):
+
+| | players | bot before | bot now |
+|---|---|---|---|
+| view reversals within 0.23 s | 0.43 /s (0.18-0.88) | 1.51 /s | 0.80 /s |
+| walking backwards | 10% | 13% | 2% |
+| strafe direction flips | 0.09 /s | 1.92 /s | 0.90 /s |
+
+Most of the old wiggle was not the motor: a quarter of the lone marine's time
+went to standing on a point it could not reach, walking a step forward and a step
+back until a timeout gave the goal up.
 
 Things the real level taught it, each found by a timeline that got stuck:
 
@@ -194,25 +231,38 @@ Things the real level taught it, each found by a timeline that got stuck:
   marine tries to walk and does not move, it sidesteps.
 - **Door toggling,** described above.
 - **Lifts that face the other way:** a marine on top of a raised lift whose
-  switches can only be used from below waits for a lift that never comes. After
-  ten seconds it remembers that this way is closed for a minute, and routes
-  around it.
+  switches can only be used from below waits for a lift that never comes. If the
+  lift has a line at its edge that lowers it when walked over, it steps off over
+  that line and back on. Otherwise, after ten seconds, it remembers that this way
+  is closed for a minute, and routes around it.
+- **Rooms too small to enter:** a wall niche 16 units deep, a strip 1 unit wide, a
+  pit 400 units down. It now counts them as seen from their edge; before, it
+  pushed into them for four seconds each.
+- **Corners at a doorway's end:** sliding along a doorway's own line, a marine
+  clips the wall where the doorway ends. It now steps out in front of the doorway
+  and comes at it square. A way that makes no progress is avoided for a minute.
+- **The exit that did not press:** after seven seconds of failing to press a
+  switch it used to count the switch as pressed, which, for the exit, left it
+  idle for ever. The exit is never written off that way.
+- **Fights going nowhere:** a fight that hurts nothing for four seconds is
+  dropped, whichever of two monsters it keeps catching sight of. With only its
+  fists it takes on only monsters it can walk up to.
 
 Measured at skill 3, with at most 32 timelines (`-mvmax 32`):
 
 | run | timelines | finished the level | died | first exit |
 |---|---|---|---|---|
-| one marine, never forking | 1 | 1 | 0 | tic 7269 |
-| tree | 52 | 50 | 2 | tic 7221 |
-| tree, collapse at tic 4000 | 89 | 56 | 2 | tic 7089 |
+| one marine, never forking | 1 | 1 | 0 | tic 4746 |
+| tree | 36 | 36 | 0 | tic 3753 |
+| tree, collapse at tic 4000 | 36 | 5, then the survivor at tic 4154 | 0 | tic 3753 |
 
 With the map's screens in place (the bot glances at them, so they change the
-run). The tree reaches the exit a little before the lone marine; with the
-collapse, 32 universes become one (589 memory reads), the survivor inherits 11
-rooms it had never been in, and the first timeline out is 180 tics (5 seconds)
-ahead of the lone marine. No timeline is left stuck in any of the three runs.
-Deterministic. The merge audit passes; no merge happens, as expected on a real
-level.
+run). Every timeline of the tree reaches the exit, the first 993 tics (28
+seconds) ahead of the lone marine. With the collapse, 32 universes become one
+(589 memory reads) and the survivor inherits 9 rooms it had never been in. No
+timeline is left stuck in any of the three runs. Deterministic. The merge audit
+passes; no merge happens, as expected on a real level. (Before the bot moved like
+a person, the same runs took 7,000 tics: 50 of 52 timelines finished, 2 died.)
 
 ```sh
 python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
@@ -239,7 +289,7 @@ worlds in frame:
   curve so neighbours in memory are neighbours on screen. Point at a square to
   read what lives there.
 - **The peel:** at the first fork, each page a world writes leaves the slab and
-  flies to that world's marine. 9 pages in the fork's own tic, 57 in the next
+  flies to that world's marine. 9 pages in the fork's own tic, 62 in the next
   (the clock, the random index, the marine, the bot's memory, and the level's
   lines, which Doom stamps during sight checks), then one now and then.
 - **The river** is physical memory over time: a band every world shares, and one
@@ -249,23 +299,23 @@ worlds in frame:
 `tools/export_stage.py` and `tools/build_underneath.py` build the page from two
 traced runs.
 
-- **A universe is ~4,000 pages.** One headless Doom can write 3,908 pages on the
-  test map (15 MB) and 4,136 on MAP01.
+- **A universe is ~4,000 pages.** One headless Doom can write 3,910 pages on the
+  test map (15 MB) and 4,146 on MAP01.
 - **A tic writes 13 of them** on the test map, always among the same 25 pages:
   the clock, the random index, the marine, the sectors. On MAP01, with monsters,
-  44.
-- **fork() copies nothing** (1.7 ms to fork into three). The first write to a
+  42.
+- **fork() copies nothing** (1.1 ms to fork into three). The first write to a
   shared page faults, and the kernel copies that page. One tic after the fork each
-  universe owns 27 pages; they settle at 31. That is a universe's whole cost.
+  universe owns 26 pages; they settle at 31. That is a universe's whole cost.
 - **Equal worlds, separate pages.** On the diamond, universes 0 and 2 hash equal
   from tic 102 (the same teleporter pad, the same tic). The kernel still keeps
-  both copies; the merge at the next checkpoint (tic 136) frees 31 pages.
-- **32 universes in 27 MB**, at most 6,798 physical pages, where 32 copies would
-  take 518 MB. About 85 pages per extra universe. Just before the collapse, 4,059
-  of a universe's 4,145 pages exist once, shared by all 32; 86 differ, 81 of them
+  both copies; the merge at the next checkpoint (tic 136) frees 30 pages.
+- **32 universes in 26.5 MB**, at most 6,772 physical pages, where 32 copies would
+  take 518 MB. About 85 pages per extra universe. Just before the collapse, 4,057
+  of a universe's 4,146 pages exist once, shared by all 32; 89 differ, 76 of them
   in 32 versions.
 - **The collapse** reads 589 objects across 31 universes at the same addresses, in
-  9 ms. Memory drops from 6,798 pages to 4,146.
+  15 ms (traced). Memory drops from 6,772 pages to 4,146.
 
 **Reading can copy.** The first tracer read pages with `process_vm_readv`, the
 call the collapse uses. Since Linux 5.19 it pins what it reads, and the kernel
@@ -279,7 +329,7 @@ since everything it reads was already private.
 build/src/chocolate-doom ... -file maps/diamond.wad -warp 1 -skill 4 -multiverse -mvmode tree \
     -mvrun 400 -mvout dia -mvtrace dia -mvtraceevery 1 -mvtracewrites
 build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multiverse -mvmode tree \
-    -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout m01 -mvtrace m01 -mvtracedense 400 -mvtracewrites
+    -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout m01 -mvtrace m01 -mvtracedense 900 -mvtracewrites
 python3 tools/export_stage.py maps/fd2map01.wad m01 maps/diamond.wad dia > stage.json
 python3 tools/build_underneath.py stage.json
 ```
@@ -288,7 +338,7 @@ python3 tools/build_underneath.py stage.json
 
 `-mvdemo` opens a window on one timeline and shows it as Doom: its view, its
 status bar, its automap. `-mvrecord FILE.mp4` records the same thing (through
-ffmpeg) instead of opening a window. `media/highlights.mp4` is a 31-second cut
+ffmpeg) instead of opening a window. `media/highlights.mp4` is a 36-second cut
 of the MAP01 run with a collapse.
 
 Every timeline draws its own frame, in its own process, into shared memory; the
@@ -326,10 +376,10 @@ is being watched.
   ancestor; at a collapse, to the survivor. It opens the automap for three
   seconds every thirty (not during a screen shot), and around the collapse.
   Captions name forks, deaths, exits and screen shots. On the MAP01 run, screens
-  are on view for about 90 seconds of the 4 minutes.
+  are on view for 58 seconds of the 2 minutes.
 - `-mvdirlog FILE` logs what the director showed, tic by tic, with the screen
-  pixels on view; `tools/cut_highlights.py` cuts a reel from it: the first fork,
-  the first automap, the six shots where a screen gets biggest, the collapse, a
+  pixels on view; `tools/cut_highlights.py` cuts a reel from it: the first three seconds, the
+  first fork, the first automap after it, the six shots where a screen gets biggest, the collapse, a
   watched marine leaving the level.
 
 Keys: Tab automap, left/right another timeline, A back to the director, Esc
@@ -386,6 +436,7 @@ Doom 2 IWAD works.
 - `src/doom/mv_demo.c`: watching from inside (`-mvdemo`, `-mvrecord`): frames in shared memory, screens, automap marines, the director
 - `src/doom/am_map.c`, `src/doom/r_segs.c`: the two hooks it needs (marines on the automap, screens on walls)
 - `tools/screens.py`: chooses the walls for the screens from a recorded run
+- `tools/demostats.py`: how a player moves, from a demo or a bot input log (`MV_CMDLOG=PREFIX`)
 - `tools/cut_highlights.py`: a highlight reel from a recording and the director's log
 - `src/doom/mv_nav.c`: the real-map bot (navmesh, doors, lifts, switches, teleporters, exit, doubt, memory)
 - `tools/navmesh.py`: an existing map's navmesh, from GL nodes

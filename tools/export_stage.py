@@ -4,7 +4,8 @@
     export_stage.py LEVEL.wad LEVEL_PREFIX SMALL.wad SMALL_PREFIX > stage.json
 
 LEVEL_PREFIX: a real-level run traced with
-    -mvtrace P -mvtraceevery 35 -mvtracedense 400 -mvtracewrites   (and -mvcollapse TIC)
+    -mvtrace P -mvtraceevery 35 -mvtracedense N -mvtracewrites   (and -mvcollapse TIC),
+    with N past the first fork
 SMALL_PREFIX: the diamond run traced every tic with writes (a fork into three, an exact merge).
 
 Out: the level as 3D geometry (floors of convex cells at their height, cut-away
@@ -144,6 +145,10 @@ def versions(fr):
 
 def memory(prefix, dense):
     NP, rng, S, recs = load(prefix)
+    if dense is None:
+        # the dense window: every tic is sampled up to here (-mvtracedense)
+        ts = sorted({t for t, sl, fr in recs if t >= 0})
+        dense = next((ts[k] for k in range(1, len(ts)) if ts[k] != ts[k - 1] + 1), ts[-1] + 1)
     O = [l.split() for l in open(prefix + ".regions.txt") if l[0] == "O"]
     A = [l.split() for l in open(prefix + ".regions.txt") if l[0] == "A"]
     samples = [(t, sl, fr) for t, sl, fr in recs if t >= 0]
@@ -255,7 +260,7 @@ if __name__ == "__main__":
     lw, lp, sw, sp = sys.argv[1:5]
     mesh, cells = geometry(lw)
     tr, _ = tracks(lp, cells, 6)
-    level = {"mesh": mesh, "tracks": tr, "every": 6, "events": events(lp), "mem": memory(lp, 400)}
+    level = {"mesh": mesh, "tracks": tr, "every": 6, "events": events(lp), "mem": memory(lp, None)}
     level["end"] = max(t["t0"] + (len(t["xy"]) // 2 - 1) * 6 for t in tr.values())
     print("level: %d pages, %d worlds, ends at tic %d" % (level["mem"]["n"], len(tr), level["end"]), file=sys.stderr)
     mesh, cells = geometry(sw)

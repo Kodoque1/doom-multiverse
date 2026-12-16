@@ -3,7 +3,7 @@
 Doom universes that `fork(2)` when the player hesitates, run side by side, merge
 back when they become the same world, and collapse into one.
 
-**[Watch the 31-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. The
+**[Watch the 36-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. The
 screens on the walls show the view from the timeline that took the other way,
 live; the automap shows every other timeline's marine; at tic 4000 the 32 worlds
 collapse into one.
@@ -17,7 +17,9 @@ This is [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with 
   switches, teleporters, the exit). When two goals are about as near as each
   other but lie in different directions, it hesitates, and the universe forks:
   the real system call, one process per timeline. Each copy remembers which way
-  it went, and leaves the other way to its other self.
+  it went, and leaves the other way to its other self. Its turning is fitted
+  to demos recorded by people: holds the view, turns in quick smooth sweeps,
+  reacts after a fifth of a second.
 - **Exact merges.** Every tic each timeline hashes its world (marine, monsters,
   random-number index, clock, the bot's memory). Two timelines with the same
   hash at a checkpoint are the same world, and one of them stops. A check mode
@@ -36,10 +38,11 @@ This is [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with 
 
 | | |
 |---|---|
-| timelines | 89 (88 forks), 56 finished the level, 2 died |
-| first exit | tic 7089 with a collapse at tic 4000; tic 7269 for one marine that never forks |
-| collapse | 32 worlds into one: 589 memory reads, 9 ms |
-| memory | 32 worlds in 27 MB; as 32 copies, 518 MB. A world costs ~85 pages of its own |
+| timelines | 36 (35 forks); every one finished the level, none died |
+| first exit | tic 3753; tic 4746 for one marine that never forks |
+| collapse | 32 worlds into one: 589 memory reads, 15 ms |
+| memory | 32 worlds in 26.5 MB; as 32 copies, 518 MB. A world costs ~85 pages of its own |
+| moves like | the players in Freedoom's own demos: its view reverses 0.80 times a second, theirs 0.18 to 0.88 |
 
 Runs are deterministic: the same command gives byte-identical logs, whether or
 not anything is drawn.
