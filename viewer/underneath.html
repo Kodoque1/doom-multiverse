@@ -446,6 +446,16 @@ function marine(p, idx, ring) {                     // a face whose chin is at p
   g.drawImage(FACES, idx * F.w, 0, F.w, F.h, x, y, w, h);
   g.imageSmoothingEnabled = true;
 }
+// A trail ends where its marine is; when the face is drawn elsewhere (two
+// worlds parting at a fork, a copy sliding into its twin, a world folding into
+// the survivor) the trail runs on to it, in the world's colour.
+function leader(cam, from, to, color, dx = 0, alpha = 0.6) {
+  const a = P(cam, from[0], from[1], from[2] + 6), b = P(cam, to[0], to[1], to[2] + 6);
+  b[0] += dx;
+  if (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) < 0.5) return;
+  g.strokeStyle = color; g.lineWidth = 1.5; g.globalAlpha *= alpha; g.lineCap = "round";
+  g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); g.globalAlpha /= alpha;
+}
 function standee(cam, w, color, idx, dx = 0, ring) {   // a pin standing on the floor, a face on top
   const a = P(cam, w[0], w[1], w[2]), b = P(cam, w[0], w[1], w[2] + 44), al0 = g.globalAlpha;
   a[0] += dx; b[0] += dx;
@@ -497,6 +507,7 @@ function drawLevel(T, o = {}) {
     const f = ease((T - KT) / 40), sw = at(LV, SURV, T), sp = P(camL, sw[0], sw[1], sw[2] + 44);
     for (const s of GONE) {
       const l = lastOf(LV, s), a = P(camL, l[0], l[1], l[2] + 44);
+      g.globalAlpha = 1 - f * 0.8; leader(camL, l, [lerp(l[0], sw[0], f), lerp(l[1], sw[1], f), lerp(l[2], sw[2], f)], wc(s), 0, 0.6); g.globalAlpha = 1;
       g.strokeStyle = C.read; g.globalAlpha = 0.55 * (1 - f * 0.7); g.lineWidth = 1;
       g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(sp[0], sp[1]); g.stroke();
       g.globalAlpha = 1 - f; marine([lerp(a[0], sp[0], f), lerp(a[1], sp[1], f)], faceAt(LV, s, KT - 1)); g.globalAlpha = 1;
@@ -511,7 +522,7 @@ function drawLevel(T, o = {}) {
   // a world born while this step plays comes out of its parent's face, over half a second
   if (emerge.step !== step || T < emerge.T0) emerge = {step, T0: T, seen: {}};
   for (let [s, w] of live) {
-    const par = LV.parentOf[s], born = LV.tracks[s].b;
+    const w0 = w, par = LV.parentOf[s], born = LV.tracks[s].b;
     if (par !== undefined && born > emerge.T0 && !reduce) {
       if (!(s in emerge.seen)) emerge.seen[s] = now;
       const e = ease((now - emerge.seen[s]) / 500), pw = at(LV, par, T);
@@ -519,7 +530,9 @@ function drawLevel(T, o = {}) {
     }
     const side = s % 2 ? -1 : 1, blue = s === SURV && T >= KT && T < KT + 45;
     // two worlds in one spot are drawn a hair apart
-    const p = standee(camL, w, blue ? C.read : wc(s), faceAt(LV, s, T), twins ? side * faceH * 0.55 * (o.split ?? 1) * (1 - ease((T - FORK1 - 1) / 8)) : 0, blue ? C.read : null);
+    const dxs = twins ? side * faceH * 0.55 * (o.split ?? 1) * (1 - ease((T - FORK1 - 1) / 8)) : 0;
+    leader(camL, w0, w, wc(s), dxs, 0.5);
+    const p = standee(camL, w, blue ? C.read : wc(s), faceAt(LV, s, T), dxs, blue ? C.read : null);
     if (o.thread && o.slab) { g.strokeStyle = C.ink; g.globalAlpha = 0.3; g.lineWidth = 1; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(SLAB.x, SLAB.y + SLAB.h * (side > 0 ? 0.56 : 0.44)); g.stroke(); g.globalAlpha = 1; }
     if (peel && PRIV[s]) {
       const list = PRIV[s];
@@ -763,6 +776,7 @@ const scenes = [
     for (const s of [2, 1, 0]) {                      // the parent drawn last, on top
       const w = at(SM, s, Math.min(tic, s === 2 ? 135.9 : 1e9)); if (!w) continue;
       if (s === 2 && tic >= 139) continue;           // inside its twin now
+      leader(camS, w, w, wc(s), dx[s], 0.6);
       pos[s] = standee(camS, w, wc(s), faceAt(SM, s, tic), dx[s]);
       const gone = s === 2 && merged;
       // on the pad world 0's own pages would sit under a face: they step out, and back after the merge
@@ -889,8 +903,8 @@ const scenes = [
 {
   title: "A world: " + OWN + " pages",
   detail: SLOTS.length + " worlds played this level. First out: tic " + fmt(LV.events.exit[0][0]) + ". Drag the river.",
-  dur: 12, T: sweep(Math.min(KT + 45, LV.end), LV.end, 9.5), minExt: 1700, river: true,
-  trail: t => ({T, window: 420 + 12000 * ease((t - 9.5) / 2), fade: true, alpha: 0.5, width: 1.5}),
+  dur: 13.5, T: t => t < 2.6 ? Math.min(LV.end, KT - 8 + t * 22) : lerp(Math.min(KT + 49, LV.end), LV.end, ease((t - 2.6) / 9.5)), minExt: 1700, river: true,
+  trail: t => ({T, window: 420 + 12000 * ease((t - 12) / 2), fade: true, alpha: 0.5, width: 1.5}),
   draw(T) { drawLevel(T, {slab: true}); }
 }];
 
