@@ -332,9 +332,17 @@ worlds in frame:
 - **The river** is physical memory over time: a band every world shares, and one
   thin layer per world on top. Drag it to move through the run.
 - One colour for a page a world alone owns, one bar scale throughout.
+- **Each marine is its status bar face**, picked as Doom picks it (`st_stuff.c`):
+  five pain levels by that world's health at that tic, a glance left or right
+  every half second, "ouch" when 20 or more health goes at once, a grimace on a
+  smaller hit, the dead face where one died. The worlds start with one face and
+  end with different bruises. Titles and labels are in the status bar's font.
+  Both come from Freedoom's IWAD (BSD-licensed art), through
+  `tools/doom_assets.py`: the font becomes a TrueType font, one square per pixel
+  of each letter (its dark outline left out), the faces one sprite sheet.
 
-`tools/export_stage.py` and `tools/build_underneath.py` build the page from two
-traced runs.
+`tools/export_stage.py`, `tools/doom_assets.py` and `tools/build_underneath.py`
+build the page from two traced runs and Freedoom's IWAD.
 
 - **A universe is ~4,000 pages.** One headless Doom can write 3,910 pages on the
   test map (15 MB) and 4,146 on MAP01.
@@ -368,7 +376,8 @@ build/src/chocolate-doom ... -file maps/diamond.wad -warp 1 -skill 4 -multiverse
 build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multiverse -mvmode tree \
     -mvmax 32 -mvrun 14000 -mvcollapse 3400 -mvout m01 -mvtrace m01 -mvtracedense 900 -mvtracewrites -mvnoscreens
 python3 tools/export_stage.py maps/fd2map01.wad m01 maps/diamond.wad dia > stage.json
-python3 tools/build_underneath.py stage.json
+python3 tools/doom_assets.py freedoom2.wad assets.json       # Freedoom's IWAD: the font and the faces
+python3 tools/build_underneath.py stage.json assets.json
 ```
 
 ## Watching from inside

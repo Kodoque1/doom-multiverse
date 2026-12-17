@@ -9,7 +9,7 @@ LEVEL_PREFIX: a real-level run traced with
 SMALL_PREFIX: the diamond run traced every tic with writes (a fork into three, an exact merge).
 
 Out: the level as 3D geometry (floors of convex cells at their height, cut-away
-walls, step risers), every marine's path with its height, each world's own pages
+walls, step risers), every marine's path with its height and its health (for its face), each world's own pages
 over time, and the world's memory page by page: what lives in each page, which
 pages a tic writes, and when each page is first copied for each world.
 """
@@ -107,10 +107,14 @@ def heights(cells, xy):
 def tracks(prefix, cells, every):
     pos = defaultdict(dict)
     hashes = defaultdict(dict)
+    hp = defaultdict(list)               # [tic, health] each time it changes: the face
     first = {}
     for r in csv.DictReader(open(prefix + ".pos.csv")):
         t, s = int(r["tic"]), int(r["slot"])
         hashes[s][t] = r["state"]
+        h = int(r["health"])
+        if not hp[s] or hp[s][-1] != h:
+            hp[s] += [t, h]
         first.setdefault(s, t)
         if (t - first[s]) % every == 0:
             pos[s][t] = (int(r["x"]), int(r["y"]))
@@ -118,7 +122,7 @@ def tracks(prefix, cells, every):
     for s, d in pos.items():
         ts = sorted(d)
         xy = [v for t in ts for v in d[t]]
-        out[str(s)] = {"t0": ts[0], "b": ts[0], "xy": xy, "z": heights(cells, xy)}
+        out[str(s)] = {"t0": ts[0], "b": ts[0], "xy": xy, "z": heights(cells, xy), "hp": hp[s]}
     # a world exists from the tic of its fork, one tic before its first logged position
     for t, parent, child in events(prefix)["fork"]:
         if str(child) in out:

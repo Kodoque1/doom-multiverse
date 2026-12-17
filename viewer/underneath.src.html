@@ -13,7 +13,7 @@ body{display:flex;flex-direction:column;min-height:100vh}
 canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 #ov{cursor:pointer;touch-action:none}
 #text{flex:0 0 auto;padding:6px 28px 4px;max-width:1100px;width:100%;margin:0 auto;display:flex;align-items:baseline;gap:18px;flex-wrap:wrap}
-h1{font-size:30px;line-height:1.2;margin:0;font-weight:650;letter-spacing:-.01em}
+h1{font:400 32px/1.2 DoomHUD,ui-sans-serif,system-ui,sans-serif;margin:0;letter-spacing:0}
 #detail{margin:0;color:var(--mute);font-size:15px}
 #detail code{font:14px ui-monospace,SFMono-Regular,Menlo,monospace;color:#bdb8b0}
 #detail a{color:#8fb8ff}
@@ -24,7 +24,7 @@ nav button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
 #dots{display:flex;gap:6px;flex:1}
 #dots button{width:9px;height:9px;padding:0;border-radius:50%;background:#2c2c31;border:0}
 #dots button[aria-current="true"]{background:var(--ink)}
-@media (max-width:640px){h1{font-size:22px}#text{padding:6px 16px 2px;gap:6px}nav{padding:8px 16px 14px}#detail{font-size:14px}}
+@media (max-width:640px){h1{font-size:24px}#text{padding:6px 16px 2px;gap:6px}nav{padding:8px 16px 14px}#detail{font-size:14px}}
 </style>
 </head>
 <body>
@@ -37,6 +37,12 @@ nav button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
 </nav>
 <script>
 const DATA = /*DATA*/null;
+// Doom's own: the status bar font and the marine's face, from Freedoom's IWAD (tools/doom_assets.py)
+const ASSETS = /*ASSETS*/null;
+const b64 = x => Uint8Array.from(atob(x), c => c.charCodeAt(0));
+const HUD = new FontFace("DoomHUD", b64(ASSETS.font).buffer);
+document.fonts.add(HUD); HUD.load();
+const FACES = new Image(); FACES.src = "data:image/png;base64," + ASSETS.faces.png;
 const LV = DATA.level, SM = DATA.small, MEM = LV.mem;
 const NW = Math.max(...MEM.own.map(r => r[1].length));   // the most worlds memory was sampled with
 const glc = document.getElementById("gl"), ov = document.getElementById("ov"), g = ov.getContext("2d");
@@ -53,7 +59,9 @@ const MB = pages => Math.round(pages * 4 / 1024) + " MB";
 let W = 0, H = 0, DPR = 1, phone = false, step = 0, t0 = performance.now();
 
 function text(s, x, y, o = {}) {
-  g.font = `${o.weight || 400} ${o.size || 13}px ${o.mono ? "ui-monospace,SFMono-Regular,Menlo,monospace" : 'ui-sans-serif,system-ui,-apple-system,"Segoe UI",Inter,sans-serif'}`;
+  // labels in the status bar's font, one font pixel = 1.5 screen pixels; code stays code
+  g.font = o.mono ? `${o.size || 13}px ui-monospace,SFMono-Regular,Menlo,monospace`
+                  : `12px DoomHUD,ui-sans-serif,system-ui,sans-serif`;
   g.fillStyle = o.color || C.mute; g.textAlign = o.align || "left"; g.textBaseline = "alphabetic";
   g.fillText(s, x, y);
 }
@@ -343,19 +351,44 @@ function drawBar(used, copies, n) {
 }
 
 // ------------------------------------------------------------------ marines and their own pages
-function marine(p, color, r) { g.fillStyle = color; g.beginPath(); g.arc(p[0], p[1], r, 0, 7); g.fill(); }
-function standee(cam, w, color, r, dx = 0) {        // a pin standing on the floor
+// Each marine is its status bar face, as Doom picks it (st_stuff.c): five pain
+// levels by health, a glance left or right every half second, "ouch" when 20 or
+// more health goes at once, a grimace on a smaller hit, and the dead face.
+const FACE_DEAD = ASSETS.faces.names.indexOf("STFDEAD0");
+const hash = n => { n = Math.imul(n ^ (n >>> 16), 0x45d9f3b); n = Math.imul(n ^ (n >>> 16), 0x45d9f3b); return (n ^ (n >>> 16)) >>> 0; };
+function faceAt(run, s, T) {
+  const hp = run.tracks[s] && run.tracks[s].hp;
+  if (!hp || !hp.length) return 0;
+  let lo = 0, hi = hp.length / 2 - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; hp[2 * m] <= T ? lo = m : hi = m - 1; }
+  const h = hp[2 * lo + 1];
+  if (h <= 0) return FACE_DEAD;
+  const pain = Math.min(4, Math.floor((100 - Math.min(100, h)) * 5 / 101));
+  if (lo > 0 && T - hp[2 * lo] < 35 && h < hp[2 * lo - 1]) return pain * 8 + (hp[2 * lo - 1] - h >= 20 ? 5 : 7);
+  return pain * 8 + hash(s * 7919 + Math.floor(T / 17)) % 3;
+}
+let faceH = 20;                                     // how tall faces are drawn right now
+function marine(p, idx, ring) {                     // a face whose chin is at p
+  const F = ASSETS.faces, h = faceH, w = h * F.w / F.h, x = p[0] - w / 2, y = p[1] - h * 0.92;
+  if (ring) { g.strokeStyle = ring; g.lineWidth = 1.5; g.beginPath(); g.arc(p[0], p[1] - h * 0.46, h * 0.62, 0, 7); g.stroke(); }
+  if (!FACES.complete) { g.fillStyle = C.ink; g.beginPath(); g.arc(p[0], p[1] - h / 2, h / 5, 0, 7); g.fill(); return; }
+  g.imageSmoothingEnabled = h < F.h;               // pixels stay pixels when drawn at full size or more
+  g.drawImage(FACES, idx * F.w, 0, F.w, F.h, x, y, w, h);
+  g.imageSmoothingEnabled = true;
+}
+function standee(cam, w, color, idx, dx = 0, ring) {   // a pin standing on the floor, a face on top
   const a = P(cam, w[0], w[1], w[2]), b = P(cam, w[0], w[1], w[2] + 44), al = g.globalAlpha;
   a[0] += dx; b[0] += dx;
   g.strokeStyle = color; g.lineWidth = 1; g.globalAlpha = al * 0.6; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); g.globalAlpha = al;
-  marine(b, color, r);
+  marine(b, idx, ring);
   return b;
 }
 const BCOLS = 12;
 // where page number j of a world's block sits, beside its marine (odd worlds to the left)
 function blockPos(p, side, j, q) {
   const u = q + Math.max(0.5, q * 0.3), col = j % BCOLS, rw = Math.floor(j / BCOLS);
-  return [side > 0 ? p[0] + 8 + col * u : p[0] - 8 - (col + 1) * u, p[1] - 4 - rw * u - q];
+  const m = faceH * 0.5 + 3;                       // beside the face
+  return [side > 0 ? p[0] + m + col * u : p[0] - m - (col + 1) * u, p[1] - 4 - rw * u - q];
 }
 function block(p, side, count, q, alpha = 1) {
   const al = g.globalAlpha;
@@ -374,6 +407,7 @@ function levelTargets(T) {
 }
 function drawLevel(T, o = {}) {
   const live = liveAt(T), r = row(MEM.own, T), few = live.length <= 4, q = clamp(9 / Math.sqrt(Math.max(1, live.length)), 1.5, 4), now = performance.now();
+  faceH = (few ? 31 : 22) * (phone ? 0.75 : 1);
   const peel = T < FORK2, F = Math.max(0.03, rate * 0.55), flights = [];
   // the slab: which pages exist in more than one version, which were just written
   const copied = [];
@@ -392,18 +426,18 @@ function drawLevel(T, o = {}) {
       const l = lastOf(LV, s), a = P(camL, l[0], l[1], l[2] + 44);
       g.strokeStyle = C.read; g.globalAlpha = 0.55 * (1 - f * 0.7); g.lineWidth = 1;
       g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(sp[0], sp[1]); g.stroke();
-      g.globalAlpha = 1 - f; marine([lerp(a[0], sp[0], f), lerp(a[1], sp[1], f)], C.ink, 2.6); g.globalAlpha = 1;
+      g.globalAlpha = 1 - f; marine([lerp(a[0], sp[0], f), lerp(a[1], sp[1], f)], faceAt(LV, s, KT - 1)); g.globalAlpha = 1;
     }
   }
   // exits and deaths stay marked where they happened
   for (const [t, s] of LV.events.exit) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.fillStyle = C.exit; g.beginPath(); g.moveTo(p[0], p[1] - 4); g.lineTo(p[0] + 4, p[1]); g.lineTo(p[0], p[1] + 4); g.lineTo(p[0] - 4, p[1]); g.fill(); }
-  for (const [t, s] of LV.events.death) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.strokeStyle = C.dead; g.lineWidth = 1.2; g.beginPath(); g.arc(p[0], p[1], 3.2, 0, 7); g.stroke(); }
+  for (const [t, s] of LV.events.death) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.globalAlpha = 0.8; marine(p, FACE_DEAD); g.globalAlpha = 1; }
   // the worlds
   const twins = peel && live.length === 2;
   for (const [s, w] of live) {
     const side = s % 2 ? -1 : 1, blue = s === SURV && T >= KT && T < KT + 45;
     // two worlds in one spot are drawn a hair apart
-    const p = standee(camL, w, blue ? C.read : C.ink, few ? 4.5 : 2.8, twins ? side * 6 * (1 - ease((T - FORK1 - 1) / 8)) : 0);
+    const p = standee(camL, w, blue ? C.read : C.ink, faceAt(LV, s, T), twins ? side * faceH * 0.55 * (1 - ease((T - FORK1 - 1) / 8)) : 0, blue ? C.read : null);
     if (o.thread && o.slab) { g.strokeStyle = C.ink; g.globalAlpha = 0.3; g.lineWidth = 1; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(SLAB.x, SLAB.y + SLAB.h * (side > 0 ? 0.56 : 0.44)); g.stroke(); g.globalAlpha = 1; }
     if (peel && PRIV[s]) {
       const list = PRIV[s];
@@ -489,7 +523,7 @@ const scenes = [
     for (const s of [0, 1, 2]) {
       const w = at(SM, s, Math.min(tic, s === 2 ? 135.9 : 1e9)); if (!w) continue;
       const gone = s === 2 && merged, f = gone ? ease((tic - 136) / 4) : 0;
-      g.globalAlpha = 1 - f; pos[s] = standee(camS, w, C.ink, 4); block(pos[s], s === 2 ? -1 : 1, gone ? 31 : ownOf(r, s), 4); g.globalAlpha = 1;
+      faceH = phone ? 24 : 31; g.globalAlpha = 1 - f; pos[s] = standee(camS, w, C.ink, faceAt(SM, s, tic)); block(pos[s], s === 2 ? -1 : 1, gone ? 31 : ownOf(r, s), 4); g.globalAlpha = 1;
     }
     if (pos[0] && pos[2] && !merged) {
       const same = HEX(0, tic) === HEX(2, tic);
