@@ -481,7 +481,7 @@ function block(p, side, count, q, alpha = 1, color = C.own) {
 }
 
 // ------------------------------------------------------------------ the level at tic T
-let rate = 0, prevT = 0, notes = [], noted = new Set(), hoverPage = -1, emerge = {step: -1, T0: 0, seen: {}};
+let rate = 0, prevT = 0, notes = [], noted = new Set(), hoverPage = -1;
 function liveAt(T) { const out = []; for (const s of SLOTS) { const w = at(LV, s, T); if (w) out.push([s, w]); } return out; }
 function levelTargets(T) {
   if (T >= LV.end - 1) return GLV.pts;
@@ -519,21 +519,12 @@ function drawLevel(T, o = {}) {
   for (const [t, s] of LV.events.death) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.globalAlpha = 0.8; marine(p, FACE_DEAD); g.globalAlpha = 1; }
   if (!o.noDiff) diffMarks(T);
   // the worlds
-  const twins = peel && live.length === 2;
-  // a world born while this step plays comes out of its parent's face, over half a second
-  if (emerge.step !== step || T < emerge.T0) emerge = {step, T0: T, seen: {}};
-  for (let [s, w] of live) {
-    const w0 = w, par = LV.parentOf[s], born = LV.tracks[s].b;
-    if (par !== undefined && born > emerge.T0 && !reduce) {
-      if (!(s in emerge.seen)) emerge.seen[s] = now;
-      const e = ease((now - emerge.seen[s]) / 500), pw = at(LV, par, T);
-      if (e < 1 && pw) w = [lerp(pw[0], w[0], e), lerp(pw[1], w[1], e), lerp(pw[2], w[2], e), w[3]];
-    }
+  // every face where its marine is: a copy is born on its parent's spot, one
+  // face on the other, and they part as the two worlds walk apart
+  for (const [s, w] of live) {
     const side = s % 2 ? -1 : 1, blue = s === SURV && T >= KT && T < KT + 45;
     // two worlds in one spot are drawn a hair apart
-    const dxs = twins ? side * faceH * 0.55 * (o.split ?? 1) * (1 - ease((T - FORK1 - 1) / 8)) : 0;
-    leader(camL, w0, w, wc(s), dxs, 0.5);
-    const p = standee(camL, w, blue ? C.read : wc(s), faceAt(LV, s, T), dxs, blue ? C.read : null);
+    const p = standee(camL, w, blue ? C.read : wc(s), faceAt(LV, s, T), 0, blue ? C.read : null);
     if (o.thread && o.slab) { g.strokeStyle = C.ink; g.globalAlpha = 0.3; g.lineWidth = 1; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(SLAB.x, SLAB.y + SLAB.h * (side > 0 ? 0.56 : 0.44)); g.stroke(); g.globalAlpha = 1; }
     if (peel && PRIV[s]) {
       const list = PRIV[s];
@@ -746,8 +737,8 @@ const scenes = [
   title: "fork(): nothing copied",
   detail: "Two worlds, one memory. " + MEM.fork_ms[0] + " ms.",
   dur: 3.2, T: t => Math.min(FORK1 - 0.98, FORK1 - 12 + t * 6), minExt: 1300, river: true,
-  // the copy is born on the very spot, one face on the other; then they part
-  draw(T, t) { drawLevel(T, {slab: true, thread: T >= FORK1 - 1, noFlash: true, split: ease((t - 11 / 6) / 0.7)}); }
+  // the copy is born on the very spot, one face on the other
+  draw(T) { drawLevel(T, {slab: true, thread: T >= FORK1 - 1, noFlash: true}); }
 },
 {
   title: "A write copies one page",
@@ -767,18 +758,13 @@ const scenes = [
     g.strokeStyle = C.frame; g.lineWidth = 1; g.strokeRect(I.x + .5, I.y + .5, I.w - 1, I.h - 1);
     text("a test map", I.x + 8, I.y + 16, {size: 11});
     faceH = phone ? 24 : 31;
-    const A = faceH * 0.55, pos = {};
-    // where each face is drawn beside where its marine is: copies come out of
-    // their parent's face (one each side) and part as they walk apart; on the
-    // pad the two equal worlds stand side by side, then one slides into the other
-    const out = (tic < 17 ? 0 : ease((tic - 17) / 2.5)) * (1 - ease((tic - 24) / 20));
-    const pad = tic < 101.5 ? 0 : 1 - ease((tic - 136) / 3), aside = ease((tic - 100) / 3);
-    const dx = {0: -A * pad, 1: -A * 1.6 * out - A * 3.2 * aside, 2: A * 1.6 * out + A * pad};
+    const pos = {};
+    // every face where its marine is: the copies are born on their parent's spot
+    // and part as they walk apart; on the pad the two equal worlds stand on one spot
     for (const s of [2, 1, 0]) {                      // the parent drawn last, on top
       const w = at(SM, s, Math.min(tic, s === 2 ? 135.9 : 1e9)); if (!w) continue;
       if (s === 2 && tic >= 139) continue;           // inside its twin now
-      leader(camS, w, w, wc(s), dx[s], 0.6);
-      pos[s] = standee(camS, w, wc(s), faceAt(SM, s, tic), dx[s]);
+      pos[s] = standee(camS, w, wc(s), faceAt(SM, s, tic));
       const gone = s === 2 && merged;
       // on the pad world 0's own pages would sit under a face: they step out, and back after the merge
       g.globalAlpha = gone ? 1 - ease((tic - 136) / 4) : s === 0 ? 1 - ease((tic - 100) / 2) + ease((tic - 139) / 3) : 1;
