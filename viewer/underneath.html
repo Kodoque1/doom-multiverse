@@ -707,17 +707,35 @@ const ALL_OWN = (() => { const c = {}; for (const v of Object.values(BEFORE_OWN)
 const ROOMS = LV.events.rooms || [0, 0];
 function drawStack(T, t) {
   const V = L.view, ws = [SURV, ...GONE], K = ws.length;
-  const Sz = Math.min(V.w * 0.34, (V.h - 60) * 0.55, 250), dx = Sz * 0.075, dy = -Sz * 0.05;
+  const K1 = [SURV, ...GONE].length - 1, gap0 = phone ? 16 : 44;
+  // coordinator (0.62), gap, front layer (1) and the stack's offsets must fit across
+  const Sz = Math.min(V.w * (phone ? 0.42 : 0.3), (V.h - 60) * 0.55, 250, (V.w * 0.96 - gap0) / (1.62 + K1 * 0.075)), dx = Sz * 0.075, dy = -Sz * 0.05;
   const spread = ease(t / 0.8), cs = Math.max(2, Sz / SLAB.cols);
-  const x0 = V.x + (V.w - (Sz + (K - 1) * dx)) / 2, y0 = V.y + (V.h - 40 - Sz + (K - 1) * dy) / 2 - (K - 1) * dy;
+  // the coordinator, to the left: the ancestor of every world, stopped before tic 0
+  const Sa = Sz * 0.62, csa = Sa / SLAB.cols, gap = gap0, stackW = Sz + (K - 1) * dx;
+  const xa = V.x + (V.w - (Sa + gap + stackW)) / 2, x0 = xa + Sa + gap;
+  const y0 = V.y + (V.h - 40 - Sz + (K - 1) * dy) / 2 - (K - 1) * dy, ya = y0 + (SLAB.rows * cs - SLAB.rows * csa) / 2;
+  const anc = i => [xa + SLAB.curve[i][0] * csa, ya + SLAB.curve[i][1] * csa];
   const at2 = (k, i) => { const fall = k ? ease((t - 5.2 - k * 0.04) / 1.1) : 0;
     return [x0 + k * dx * spread + SLAB.curve[i][0] * cs, y0 + k * dy * spread + fall * 70 + SLAB.curve[i][1] * cs, 1 - fall]; };
+  const MONP = [...new Set(Object.values(RD.mon).flat())], ADDR = RD.brain >= 0 ? [RD.brain, ...MONP] : MONP;
   // when each read happens: the bot memories first, then the monsters, world by world
   const tBrain = k => 1.0 + k * 0.04, tMon = k => 1.8 + k * 0.13;
   let reads = 0;
   for (let k = 0; k < K; k++) {
     if (t >= tBrain(k)) reads++;
-    if (k > 0 && t >= tMon(k)) reads += (RD.mon[ws[k]] || []).length ? 18 : 0;
+    if (k > 0 && t >= tMon(k)) reads += (RD.mon[ws[k]] || []).length ? NE - 1 : 0;
+  }
+  // the ancestor's memory: the same map; its own object list holds the addresses
+  {
+    const a = ease(t / 0.6);
+    g.globalAlpha = a; g.fillStyle = "rgba(11,11,13,0.96)"; g.fillRect(xa - 2, ya - 2, Sa + 4, SLAB.rows * csa + 4);
+    g.globalAlpha = a * 0.45; g.drawImage(SLAB.cv, xa, ya, Sa, SLAB.rows * csa); g.globalAlpha = a;
+    g.strokeStyle = C.ink; g.lineWidth = 1; g.setLineDash([3, 3]); g.strokeRect(xa - 1.5, ya - 1.5, Sa + 3, SLAB.rows * csa + 3); g.setLineDash([]);
+    if (t > 0.4) { g.fillStyle = C.ink; for (const pg of ADDR) { const [px, py] = anc(pg); g.fillRect(px, py, csa, csa); } }
+    if (phone) text("coordinator", xa, ya + SLAB.rows * csa + 16, {size: 11, color: C.ink});
+    else { text("coordinator", xa, ya - 8, {size: 11, color: C.ink}); text("frozen before tic 0", xa, ya + SLAB.rows * csa + 16, {size: 11}); }
+    g.globalAlpha = 1;
   }
   for (let k = K - 1; k >= 0; k--) {
     const s = ws[k], [x, y, a] = at2(k, 0), lx = x - SLAB.curve[0][0] * cs, ly = y - SLAB.curve[0][1] * cs;
@@ -731,28 +749,40 @@ function drawStack(T, t) {
     for (const pg of BEFORE_OWN[s] || []) { const [px, py] = at2(k, pg); g.fillRect(px, py, cs, cs); }
     const lit = (pg, when, col) => { if (t < when) return; const [px, py] = at2(k, pg), gr = 1 + 1.5 * (1 - ease((t - when) / 0.4));
       g.fillStyle = col; g.fillRect(px - gr, py - gr, cs + 2 * gr, cs + 2 * gr); };
-    if (RD.brain >= 0) lit(RD.brain, tBrain(k), k === 0 && t >= 4.2 ? wc(SURV) : C.read);
+    if (RD.brain >= 0) lit(RD.brain, tBrain(k), C.read);
     for (const pg of RD.mon[s] || []) lit(pg, k ? tMon(k) : tMon(1), C.read);
+    if (k === 0) for (const pg of RD.wrote) lit(pg, 4.2, wc(SURV));               // what the survivor writes
     const fh = faceH; faceH = k ? Sz * 0.08 : Sz * 0.12; marine([lx + faceH * 0.5, ly - 2], faceAt(LV, s, KT - 1), k ? null : C.read); faceH = fh;
     g.globalAlpha = 1;
   }
-  // the bot memories flow into the survivor's
-  if (RD.brain >= 0 && t >= 3.4 && t < 5.4) {
-    const f = ease((t - 3.4) / 0.8), [bx, by] = at2(0, RD.brain);
-    g.strokeStyle = C.read; g.lineWidth = 1;
-    for (let k = 1; k < K; k++) { const [px, py, a] = at2(k, RD.brain), fade = a * (1 - ease((t - 4.6) / 0.6));
-      g.globalAlpha = 0.35 * fade; g.beginPath(); g.moveTo(px + cs / 2, py + cs / 2); g.lineTo(lerp(px, bx, f) + cs / 2, lerp(py, by, f) + cs / 2); g.stroke();
-      // a pulse: what this world remembers, on its way to the survivor
-      const u = clamp((t - 3.4 - k * 0.03) / 0.9, 0, 1);
-      if (u > 0 && u < 1) { g.globalAlpha = fade; g.fillStyle = C.read; g.beginPath(); g.arc(lerp(px, bx, ease(u)) + cs / 2, lerp(py, by, ease(u)) + cs / 2, 2.5, 0, 7); g.fill(); } }
-    g.globalAlpha = 1;
+  // each read: from a world's memory into the coordinator's
+  const line = (p, q, al) => { g.globalAlpha = al; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]); g.stroke(); };
+  g.strokeStyle = C.read; g.lineWidth = 1;
+  for (let k = 0; k < K; k++) {
+    const s = ws[k];
+    for (const [pages, when] of [[RD.brain >= 0 ? [RD.brain] : [], tBrain(k)], [(RD.mon[s] || []).slice(0, 1), k ? tMon(k) : tMon(1)]]) {
+      const al = t >= when ? 0.55 * (1 - ease((t - when) / 0.7)) : 0;
+      if (al <= 0.01) continue;
+      for (const pg of pages) { const [px, py] = at2(k, pg), [qx, qy] = anc(pg); line([px + cs / 2, py + cs / 2], [qx + csa / 2, qy + csa / 2], al); }
+    }
   }
+  // the union of the bot memories: from the coordinator, by the shared mailbox, to the survivor
+  if (t >= 3.4 && t < 4.6) {
+    const u = ease((t - 3.4) / 0.8);
+    g.strokeStyle = wc(SURV); g.fillStyle = wc(SURV);
+    for (const pg of RD.wrote) {
+      const [qx, qy] = anc(pg), [px, py] = at2(0, pg), a = [qx + csa / 2, qy + csa / 2], b = [px + cs / 2, py + cs / 2];
+      line(a, [lerp(a[0], b[0], u), lerp(a[1], b[1], u)], 0.8);
+      g.globalAlpha = 1; g.beginPath(); g.arc(lerp(a[0], b[0], u), lerp(a[1], b[1], u), 2.5, 0, 7); g.fill();
+    }
+  }
+  g.globalAlpha = 1;
   const [fx, fy] = at2(0, 0), bottom = fy - SLAB.curve[0][1] * cs + SLAB.rows * cs;
   text(fmt(Math.min(reads, LV.events.collapse[2])) + " reads", x0, bottom + 22, {size: 12, color: C.read});
   if (t >= 4.2) text("1 page written: " + ROOMS[0] + (phone ? " new rooms" : " rooms it had never been in"), x0, bottom + 40, {size: 12, color: wc(SURV)});
-  setDetail(t < 1 ? K + " worlds. In each, every object sits at the same address. In its colour, the pages that world alone owns: " + ALL_OWN + " addresses exist in " + K + " versions, one each." :
-    t < 3.4 ? "The ancestor reads, in every world, its bot's memory, then each of its " + (NE - 1) + " monsters: " + LV.events.collapse[2] + " reads, " + MEM.collapse_ms[0] + " ms." :
-    t < 5.2 ? "The monsters: " + (ROOMS[1] ? ROOMS[1] + " it had not seen die." : "every dead one, it had seen die.") + " The bot memories: " + ROOMS[0] + " rooms it had never been in, written into a page of its own." :
+  setDetail(t < 1 ? "The coordinator loaded the level, forked the first world and stopped. Its own list of monsters, frozen there, holds their addresses: after a fork, the same in every world. In each world's colour, the pages it alone owns: " + ALL_OWN + " addresses exist in " + K + " versions." :
+    t < 3.4 ? "It reads, in every world, its bot's memory, then each of its " + (NE - 1) + " monsters, at those addresses: " + LV.events.collapse[2] + " reads, " + MEM.collapse_ms[0] + " ms." :
+    t < 5.2 ? "The monsters: " + (ROOMS[1] ? ROOMS[1] + " it had not seen die." : "every dead one, the survivor had seen die.") + " The bot memories: their union goes to the survivor, which writes it into a page of its own: " + ROOMS[0] + " rooms it had never been in." :
     "The other " + (K - 1) + " exit. Their own pages go back to the kernel.");
   const r = row(MEM.own, T); drawBar(r[3], r[1].length * r[4], r[1].length);
 }

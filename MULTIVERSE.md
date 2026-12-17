@@ -382,12 +382,17 @@ worlds in frame:
   are left out). Rooms every living timeline has stay grey.
 - **The collapse, read by read:** the 15 address spaces stacked, the same page
   map in each, and in each, in its colour, the pages that world alone owns just
-  before (57 to 85; 56 addresses exist in 15 versions, one each). The ancestor
-  reads each world's bot memory (15 reads), then each of
+  before (57 to 85; 56 addresses exist in 15 versions, one each). Beside them,
+  the coordinator's own memory: it loaded the level, forked the first world and
+  stopped, so its own list of monsters, frozen there, holds their addresses,
+  the same in every world after a fork (only what existed at the fork can be
+  found this way). The reads go from each world into it: each world's bot
+  memory (15 reads), then each of
   the 18 monsters in the 14 others (252): 267, all at the same addresses (one page
   for the bot memory, 8 for the monsters). The survivor had already seen every
-  monster the others killed, so nothing comes from them; the bot memories bring
-  6 rooms it had never been in, written into its one page. The other 14 exit.
+  monster the others killed, so nothing comes from them; the union of the bot
+  memories goes, by the shared mailbox, to the survivor, which writes it into its
+  one page: 6 rooms it had never been in. The other 14 exit.
 
 `tools/export_stage.py`, `tools/doom_assets.py` and `tools/build_underneath.py`
 build the page from three traced runs (the test map, MAP01, and MAP01 again,
