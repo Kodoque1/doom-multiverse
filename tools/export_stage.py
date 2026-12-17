@@ -163,6 +163,8 @@ def memory(prefix, dense):
     own, hot = [], []
     first = {}
     for t, sl, fr in samples:
+        if not len(sl):
+            continue                    # every world has left the level
         o = own_pages(fr)
         phys = int(len(np.unique(fr[fr > 0])))
         own.append([t, list(sl), o.tolist(), phys, int((fr > 0).sum(1).max())])

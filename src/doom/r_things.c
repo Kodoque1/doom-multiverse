@@ -317,12 +317,26 @@ void R_ClearSprites (void)
 //
 vissprite_t	overflowsprite;
 
+// multiverse: a ghost is drawn as fuzz, and its pixels on view are counted
+int r_ghost_pixels;
+
+static void R_DrawGhostColumn (void)
+{
+    // counted for the director, a ghost near the middle of the view weighing
+    // up to four times one at its edge
+    if (dc_yh >= dc_yl)
+	r_ghost_pixels += (dc_yh - dc_yl + 1)
+	    * (4 * (viewwidth / 2) - 3 * abs(dc_x - viewwidth / 2)) / (4 * (viewwidth / 2));
+    R_DrawGhostFuzzColumn ();
+}
+
 vissprite_t* R_NewVisSprite (void)
 {
     if (vissprite_p == &vissprites[MAXVISSPRITES])
 	return &overflowsprite;
     
     vissprite_p++;
+    vissprite_p[-1].ghost = 0;
     return vissprite_p-1;
 }
 
@@ -404,7 +418,7 @@ R_DrawVisSprite
     if (!dc_colormap)
     {
 	// NULL colormap = shadow draw
-	colfunc = fuzzcolfunc;
+	colfunc = vis->ghost ? R_DrawGhostColumn : fuzzcolfunc;
     }
     else if (vis->mobjflags & MF_TRANSLATION)
     {
@@ -684,6 +698,7 @@ void R_DrawPSprite (pspdef_t* psp)
     // store information in a vissprite
     vis = &avis;
     vis->mobjflags = 0;
+    vis->ghost = 0;
     vis->texturemid = (BASEYCENTER<<FRACBITS)+FRACUNIT/2-(psp->sy-spritetopoffset[lump]);
     vis->x1 = x1 < 0 ? 0 : x1;
     vis->x2 = x2 >= viewwidth ? viewwidth-1 : x2;	

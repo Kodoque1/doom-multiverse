@@ -13,6 +13,7 @@ int      Nav_Load(void);                      // 1 if the map carries an MVNAV l
 int      Nav_Think(ticcmd_t *cmd, mobj_t *target, int *k);
 void     Nav_Take(int option, int k);         // after a fork into k: this copy's choice
 int      Nav_Goal(void);
+int      Nav_Doubting(void);                  // hesitating between two ways right now
 int      Nav_Depth(void);
 uint32_t Nav_Hash(uint32_t h);               // the bot's state, folded into the equivalence
 const uint8_t *Nav_Visited(void);            // the rooms it remembers (NAV_MAXSEC flags)

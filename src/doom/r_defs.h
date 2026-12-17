@@ -368,6 +368,9 @@ typedef struct vissprite_s
     lighttable_t*	colormap;
    
     int			mobjflags;
+
+    // multiverse: a ghost of the twin timeline's world (drawn as fuzz, counted)
+    int			ghost;
     
 } vissprite_t;
 

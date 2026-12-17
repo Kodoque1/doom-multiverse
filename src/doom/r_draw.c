@@ -329,6 +329,58 @@ void R_DrawFuzzColumn (void)
     } while (count--); 
 } 
 
+// multiverse: a ghost of the twin's world. The same shimmer as a spectre (each
+// pixel taken from one column left or right), but tinted towards a pale cyan
+// instead of darkened: a spectre's darkening vanishes on dark, busy walls, and
+// white on Doom's greys.
+static byte *ghostmap;
+
+void R_DrawGhostFuzzColumn (void)
+{
+    int			count;
+    pixel_t*		dest;
+
+    if (!ghostmap)
+    {
+	const byte *pal = W_CacheLumpName(DEH_String("PLAYPAL"), PU_STATIC);
+	int i, j;
+	ghostmap = Z_Malloc(256, PU_STATIC, NULL);
+	for (i = 0; i < 256; i++)
+	{
+	    int r = (pal[3 * i] * 40 + 90 * 60) / 100;
+	    int g = (pal[3 * i + 1] * 40 + 230 * 60) / 100;
+	    int b = (pal[3 * i + 2] * 40 + 255 * 60) / 100;
+	    int best = 0, bd = 1 << 30;
+	    for (j = 0; j < 256; j++)
+	    {
+		int dr = pal[3 * j] - r, dg = pal[3 * j + 1] - g, db = pal[3 * j + 2] - b;
+		int d = dr * dr + dg * dg + db * db;
+		if (d < bd)
+		{
+		    bd = d;
+		    best = j;
+		}
+	    }
+	    ghostmap[i] = best;
+	}
+    }
+    if (!dc_yl)
+	dc_yl = 1;
+    if (dc_yh == viewheight-1)
+	dc_yh = viewheight - 2;
+    count = dc_yh - dc_yl;
+    if (count < 0)
+	return;
+    dest = ylookup[dc_yl] + columnofs[dc_x];
+    do
+    {
+	*dest = ghostmap[dest[fuzzoffset[fuzzpos]]];
+	if (++fuzzpos == FUZZTABLE)
+	    fuzzpos = 0;
+	dest += SCREENWIDTH;
+    } while (count--);
+}
+
 // low detail mode version
  
 void R_DrawFuzzColumnLow (void) 

@@ -532,7 +532,7 @@ const scenes = [
 {
   title: "A world: " + OWN + " pages",
   detail: SLOTS.length + " worlds played this level. First out: tic " + fmt(LV.events.exit[0][0]) + ". Drag the river.",
-  dur: 12, T: sweep(KT + 45, LV.end, 9.5), minExt: 1700, river: true,
+  dur: 12, T: sweep(Math.min(KT + 45, LV.end), LV.end, 9.5), minExt: 1700, river: true,
   trail: t => ({T, window: 420 + 12000 * ease((t - 9.5) / 2), fade: true, alpha: 0.5, width: 1.5}),
   draw(T) { drawLevel(T, {slab: true}); }
 }];

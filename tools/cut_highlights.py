@@ -50,7 +50,7 @@ def main():
         elif sc:
             cur = {"a": t, "b": t, "w": w, "px": px, "peak": t, "sum": px}
             shots.append(cur)
-    shots = [s for s in shots if s["b"] - s["a"] >= 35 and s["px"] >= 4000]
+    shots = [s for s in shots if s["b"] - s["a"] >= 35 and s["px"] >= 600]
     shots.sort(key=lambda s: -s["px"])
     picked = []
     for s in shots:
@@ -82,8 +82,16 @@ def main():
         names = []
         for i, (a, b) in enumerate(segs):
             n = os.path.join(td, "seg%02d.mp4" % i)
+            # a dip to black between segments: time passes (without it a cut
+            # from one room to another reads as a teleport)
+            fades = []
+            if i > 0:
+                fades.append("fade=t=in:st=0:d=0.2")
+            if i < len(segs) - 1:
+                fades.append("fade=t=out:st=%.3f:d=0.2" % ((b - a) / 35 - 0.2))
             subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "%.4f" % (a / 35), "-i", rec,
-                            "-frames:v", str(b - a), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                            "-frames:v", str(b - a)] + (["-vf", ",".join(fades)] if fades else []) +
+                           ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                             "-pix_fmt", "yuv420p", "-r", "35", n], check=True)
             names.append(n)
         lst = os.path.join(td, "list.txt")

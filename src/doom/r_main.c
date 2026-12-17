@@ -34,6 +34,7 @@
 
 #include "r_local.h"
 #include "r_sky.h"
+#include "mv_demo.h"
 
 
 
@@ -874,6 +875,7 @@ void R_RenderPlayerView (player_t* player)
 
     // The head node is the last node output.
     R_RenderBSPNode (numnodes-1);
+    MVD_AddGhosts ();       // multiverse: the twin's world, where it differs
     
     // Check for new console commands.
     NetUpdate ();

@@ -42,6 +42,7 @@
 #include "w_wad.h"
 #include "z_zone.h"
 #include "i_system.h"
+#include "m_argv.h"
 #include "mv_nav.h"
 
 #define DOUBT_TICS   40          // how long the bot hesitates before the fork: a slow look each way
@@ -268,7 +269,7 @@ int Nav_Load(void)
 
     // screens: centre of each, and the cell in front of it
     {
-        int sl = W_CheckNumForName("MVSCREEN");
+        int sl = M_CheckParm("-mvnoscreens") ? -1 : W_CheckNumForName("MVSCREEN");
         nscr = 0;
         if (sl >= 0)
         {
@@ -1789,6 +1790,11 @@ int Nav_Inherit(const uint8_t *visited)
     memset(nb.sw_ceded, 0, sizeof(nb.sw_ceded));
     memset(nb.away, 0, sizeof(nb.away));
     return n;
+}
+
+int Nav_Doubting(void)
+{
+    return nb.doubt > 0;
 }
 
 int Nav_Goal(void)

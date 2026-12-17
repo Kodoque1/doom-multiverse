@@ -14,7 +14,8 @@ void MVD_Event(int tic, int kind, int slot, int other);
 int  MVD_BeforeTic(int tic, const int *live, int nslots);   // 0: the viewer asked to stop
 void MVD_AfterTic(int tic, const int *live, int nslots);
 void MVD_Timeline(int me, int tic);     // a timeline, after its tic
-void MVD_FoldAt(int tic);               // the next collapse will be at that tic (-1: none known)
+void MVD_FoldAt(int tic);
+void MVD_AddGhosts(void);               // renderer: project the twin's differing things as ghosts               // the next collapse will be at that tic (-1: none known)
 void MVD_FoldResult(int into, int worlds, int rooms, int kills);
 void MVD_End(void);
 

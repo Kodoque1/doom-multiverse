@@ -42,6 +42,7 @@ void 	R_DrawColumnLow (void);
 
 // The Spectre/Invisibility effect.
 void 	R_DrawFuzzColumn (void);
+void 	R_DrawGhostFuzzColumn (void);
 void 	R_DrawFuzzColumnLow (void);
 
 // Draw with color translation tables,

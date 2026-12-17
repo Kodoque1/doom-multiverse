@@ -3,11 +3,12 @@
 Doom universes that `fork(2)` when the player hesitates, run side by side, merge
 back when they become the same world, and collapse into one.
 
-**[Watch the 34-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. The
-screens on the walls show the view from the timeline that took the other way,
-live; the automap shows every other timeline's marine; at a fork the picture
-tears in two; at tic 4000 the 30 worlds, side by side, fold into one.
-**[And the 26-second one](media/folding.mp4)**: the multiverse that folds again
+**[Watch the 29-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. At a
+fork the picture splits down the middle and each half completes its own world;
+the other timeline walks through this one as a ghost, cyan and shimmering, with
+the monsters that are alive there and dead here; at tic 4000 the 24 worlds, side
+by side, fold into one.
+**[And the 32-second one](media/folding.mp4)**: the multiverse that folds again
 and again: three worlds explore, fold into the one that saw the most, which
 forks again.
 
@@ -34,20 +35,22 @@ This is [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with 
   every room they saw: only facts that cannot contradict each other, so the
   union never conflicts. It can fold again and again: grow, explore, fold, fork
   again.
-- **Watching from inside.** A window on one timeline: wall screens that look
-  into its twin (the marine stops to look at them), an automap with the other
-  timelines' marines, and a director that cuts to whichever timeline is looking
-  at a screen.
+- **Watching from inside.** A window on one timeline. The other self's world is
+  drawn into this one as ghosts, wherever the two differ: nothing at the fork,
+  more as they drift apart. A fork splits the picture, a collapse folds it back.
+  An automap with the other timelines' marines, and a director that cuts to
+  whichever timeline sees a ghost. (Wall screens that look into the twin's
+  world are there too, for playing: the bot stops to look at them.)
 
 ## Measured, Freedoom 2 MAP01, skill 3, at most 32 timelines
 
 | | |
 |---|---|
-| timelines | 36 (35 forks); every one finished the level, none died |
-| first exit | tic 3753; folding at 3 worlds, tic 2709; tic 4745 for one marine that never forks |
-| collapse | 30 worlds into one: 552 memory reads, 18 ms |
-| memory | 29 worlds in 25 MB; as 29 copies, 470 MB. A world costs ~82 pages of its own |
-| moves like | the players in Freedoom's own demos: its view reverses 0.80 times a second, theirs 0.18 to 0.88 |
+| timelines | 35 (34 forks); every one finished the level, none died |
+| first exit | tic 3569; folding at 3 worlds, tic 3193; tic 4505 for one marine that never forks |
+| collapse | 24 worlds into one: 438 memory reads, 9 ms |
+| memory | 24 worlds in 23.5 MB; as 24 copies, 389 MB. A world costs ~82 pages of its own |
+| moves like | the players in Freedoom's own demos: its view reverses 0.97 times a second, theirs 0.18 to 0.88 (the old bot: 1.51) |
 
 Runs are deterministic: the same command gives byte-identical logs, whether or
 not anything is drawn.
@@ -70,10 +73,7 @@ pip install numpy          # for the tools; zdbsp must be installed too
 
 python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
 build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
-    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout run
-python3 tools/screens.py maps/fd2map01.wad run
-build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
-    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvdemo
+    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvnoscreens -mvdemo
 ```
 
 Keys: Tab automap, left/right another timeline, A back to the automatic

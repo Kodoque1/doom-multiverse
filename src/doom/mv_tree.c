@@ -935,6 +935,8 @@ void MV_Tree(void)
             MVT_Cost(tic, "collapse", (t1.tv_sec - t0.tv_sec) * 1000000000L + (t1.tv_nsec - t0.tv_nsec), b);
             collapses += b >= 0;
             full_since = -1;
+            if (MVT_On())
+                MVT_Dense(tic + 36);    // trace every tic for a second: memory folding back
             if (b >= 0)
                 MVD_FoldResult(b, startlive, S->inherited, S->collapsed);
             // what the survivor now knows: the rooms the others walked through
