@@ -27,6 +27,7 @@
 #include "deh_main.h"
 #include "deh_misc.h"
 #include "doomstat.h"
+#include "mv.h"
 
 #include "m_random.h"
 #include "i_system.h"
@@ -685,6 +686,9 @@ P_KillMobj
 	target->flags &= ~MF_NOGRAVITY;
 
     target->flags |= MF_CORPSE|MF_DROPOFF;
+
+    if (target->flags & MF_COUNTKILL)       // multiverse: logged, nothing more
+        MV_Note(MV_NOTE_KILL, target->type, target->x >> FRACBITS, target->y >> FRACBITS);
     target->height >>= 2;
 
     if (source && source->player)

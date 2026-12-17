@@ -25,6 +25,7 @@
 
 #include "doomdef.h"
 #include "doomstat.h"
+#include "mv.h"
 
 #include "deh_main.h"
 #include "i_system.h"
@@ -524,6 +525,8 @@ P_CrossSpecialLine
     int		ok;
 
     line = &lines[linenum];
+    if (thing->player)                      // multiverse: logged, nothing more
+        MV_Note(MV_NOTE_CROSS, linenum, line->special, 0);
     
     if (gameversion <= exe_doom_1_2)
     {
@@ -999,6 +1002,9 @@ P_ShootSpecialLine
   line_t*	line )
 {
     int		ok;
+
+    if (thing->player)                      // multiverse: logged, nothing more
+        MV_Note(MV_NOTE_SHOOT, line - lines, line->special, 0);
     
     //	Impacts that other things can activate.
     if (!thing->player)

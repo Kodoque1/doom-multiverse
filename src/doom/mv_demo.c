@@ -142,9 +142,12 @@ static uint8_t out[OW * OH], outpal[OW * OH], ovl[FW * FH];   // the picture, an
 // Each world's colour, everywhere it appears: its tile's border, its ghost in
 // other worlds, its arrow on the automap, its name in the caption.
 #define NCOL 10
+// Doom's own: the four marine colours (green, and the grey, brown and red its
+// translation tables make of it), then six more from its palette's ramps
+// (PLAYPAL 116, 90, 64, 180, 161, 197, 216, 171, 252, 129)
 static const uint8_t col_rgb[NCOL][3] = {
-    {80, 200, 255}, {255, 150, 40}, {110, 240, 110}, {255, 90, 210}, {250, 235, 80},
-    {150, 140, 255}, {255, 80, 80}, {80, 250, 210}, {225, 170, 255}, {200, 250, 70}};
+    {91, 191, 79}, {171, 171, 171}, {191, 123, 75}, {203, 0, 0}, {235, 219, 87},
+    {83, 83, 255}, {243, 115, 23}, {255, 155, 155}, {207, 0, 207}, {183, 159, 135}};
 static uint8_t col_ix[NCOL];        // nearest palette entries
 static int     col_ready;
 #define COLOR_OF(s) ((s) % NCOL)

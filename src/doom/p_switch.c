@@ -33,6 +33,7 @@
 
 // State.
 #include "doomstat.h"
+#include "mv.h"
 #include "r_state.h"
 
 
@@ -266,6 +267,8 @@ P_UseSpecialLine
   int		side )
 {               
 
+    if (thing->player)                      // multiverse: logged, nothing more
+        MV_Note(MV_NOTE_USE, line - lines, line->special, 0);
     // Err...
     // Use the back sides of VERY SPECIAL lines...
     if (side)

@@ -63,10 +63,16 @@ def geometry(wad):
                 sec = sides[lines[line][5 + side]][5]
                 break
         if sec >= 0 and count >= 3:
-            cells.append((secs[sec][0], [vert(segs[s][0]) for s in range(first, first + count)]))
-    floors, walls = [], []
-    for z, pts in cells:
+            cells.append((secs[sec][0], [vert(segs[s][0]) for s in range(first, first + count)], sec))
+    floors, walls, fsec = [], [], []
+    for z, pts, sec in cells:
         floors += [z, len(pts)] + [round(c) for p in pts for c in p]
+        fsec.append(sec)
+    # every line's middle and the floor in front of it (for marks on the level)
+    linemid = []
+    for v1, v2, flags, special, tag, s1, s2 in lines:
+        (x1, y1), (x2, y2) = verts[v1], verts[v2]
+        linemid.append([round((x1 + x2) / 2), round((y1 + y2) / 2), secs[sides[s1][5]][0]])
     for v1, v2, flags, special, tag, s1, s2 in lines:
         (x1, y1), (x2, y2) = verts[v1], verts[v2]
         if s2 == 0xFFFF:
@@ -77,10 +83,10 @@ def geometry(wad):
             fa, fb = secs[sides[s1][5]][0], secs[sides[s2][5]][0]
             if fa != fb:
                 walls += [x1, y1, x2, y2, min(fa, fb), max(fa, fb)]
-    xs = [p[0] for _, pts in cells for p in pts]
-    ys = [p[1] for _, pts in cells for p in pts]
-    zs = [z for z, _ in cells]
-    return {"floors": floors, "walls": walls,
+    xs = [p[0] for _, pts, _ in cells for p in pts]
+    ys = [p[1] for _, pts, _ in cells for p in pts]
+    zs = [z for z, _, _ in cells]
+    return {"floors": floors, "walls": walls, "fsec": fsec, "linemid": linemid,
             "bounds": [round(min(xs)), round(min(ys)), round(max(xs)), round(max(ys)), min(zs), max(zs)]}, cells
 
 
@@ -88,7 +94,7 @@ def heights(cells, xy):
     """Floor height under each point (points outside every cell keep the last height)."""
     xy = np.asarray(xy, float).reshape(-1, 2)
     z = np.full(len(xy), np.nan)
-    for fz, pts in cells:
+    for fz, pts, *_ in cells:
         p = np.asarray(pts)
         m = (xy[:, 0] >= p[:, 0].min() - 1) & (xy[:, 0] <= p[:, 0].max() + 1) & \
             (xy[:, 1] >= p[:, 1].min() - 1) & (xy[:, 1] <= p[:, 1].max() + 1) & np.isnan(z)
@@ -300,6 +306,45 @@ def drawn(prefix):
     return out
 
 
+# Line specials, by what they are to a player (Doom's numbering)
+DOOR_USE = {1, 26, 27, 28, 31, 32, 33, 34, 117, 118}                # doors opened by hand
+EXIT = {11, 51, 52, 124}
+WALK = {2, 3, 4, 5, 6, 8, 10, 12, 13, 16, 17, 19, 22, 25, 30, 35, 36, 37, 38, 40, 44, 53, 54, 56, 57,
+        58, 59, 72, 73, 74, 75, 76, 77, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+        96, 98, 100, 104, 105, 106, 107, 108, 109, 110, 119, 120, 121, 128, 129, 130}   # walk-over triggers
+GUN = {24, 46, 47}
+
+
+def differences(prefix, cells, mesh):
+    """What one timeline did that another may not have: rooms entered, monsters
+    killed, doors and switches. Each item: who did it first, and when
+    ([world, tic, ...]); a world also has what its ancestors did before it forked."""
+    rooms, kills, lines = defaultdict(dict), defaultdict(dict), defaultdict(dict)
+    kind_of_line = {}
+    for e in csv.DictReader(open(prefix + ".events.csv")):
+        t, k, w, o, wp = int(e["tic"]), e["event"], int(e["slot"]), int(e["other"]), int(e["wp"])
+        if k in ("visit", "inherit"):
+            rooms[wp].setdefault(w, t)
+        elif k == "kill":
+            kills[(o, wp)].setdefault(w, t)
+        elif k in ("use", "cross", "shoot"):
+            if k == "use" and wp not in EXIT:
+                kind = 0 if wp in DOOR_USE else 1
+            elif k == "cross" and wp in WALK:
+                kind = 2
+            elif k == "shoot" and wp in GUN:
+                kind = 1
+            else:
+                continue
+            kind_of_line[o] = kind
+            lines[o].setdefault(w, t)
+    flat = lambda d: [v for w, t in sorted(d.items(), key=lambda x: x[1]) for v in (w, t)]
+    kz = heights(cells, [c for xy in kills for c in xy]) if kills else []
+    return {"rooms": [[sec, flat(d)] for sec, d in sorted(rooms.items())],
+            "kills": [[x, y, kz[i], flat(d)] for i, ((x, y), d) in enumerate(kills.items())],
+            "lines": [[*mesh["linemid"][ln], kind_of_line[ln], flat(d)] for ln, d in sorted(lines.items())]}
+
+
 def events(prefix):
     ev = list(csv.DictReader(open(prefix + ".events.csv")))
     out = {"fork": [], "exit": [], "death": [], "merge": []}
@@ -323,7 +368,8 @@ if __name__ == "__main__":
     lw, lp, sw, sp = sys.argv[1:5]
     mesh, cells = geometry(lw)
     tr, _ = tracks(lp, cells, 6)
-    level = {"mesh": mesh, "tracks": tr, "every": 6, "events": events(lp), "mem": memory(lp, None)}
+    level = {"mesh": mesh, "tracks": tr, "every": 6, "events": events(lp), "mem": memory(lp, None),
+             "diff": differences(lp, cells, mesh)}
     level["end"] = max(t["t0"] + (len(t["xy"]) // 2 - 1) * 6 for t in tr.values())
     print("level: %d pages, %d worlds, ends at tic %d" % (level["mem"]["n"], len(tr), level["end"]), file=sys.stderr)
     mesh, cells = geometry(sw)

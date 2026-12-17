@@ -317,6 +317,13 @@ every writable page of every universe (from `/proc/PID/pagemap`), the pages one
 universe writes each tic (by hashing them), page faults and time per tic, the
 cost of each fork and collapse, and where each object lives (the level's arrays,
 every monster and item). `-mvtracedense N` samples every tic until tic N.
+Every run's events now also carry what each timeline does that the others may
+not: `kill` (other, wp: where the monster fell), `use`, `cross`, `shoot` (other:
+the line, wp: its special: any line special the marine set off, by hand, by
+walking over it, or by shooting it) and `collapse_rooms` (other: rooms the
+survivor inherited, wp: monsters it learnt dead). They are written from a small
+queue each timeline fills during its tic; nothing of it enters the game, and the
+rest of the log is byte-identical.
 It also writes `PREFIX.reads.csv`, every read a collapse makes in a universe's
 memory and what it then writes into the survivor's, and, when the run is drawn
 (`-mvrecord` or `-mvdemo`), `PREFIX.ghosts.csv`: for each world that drew a frame,
@@ -359,6 +366,14 @@ worlds in frame:
   wandered), 6 are in view and drawn; and the automap, whose rooms come from the
   bot's memory (a page of the world's own) and whose arrows come from the window.
   Ghosts are on view in 17% of the 16,221 frames the worlds draw.
+- **Where they differ.** Each timeline's path in its colour, and on the level,
+  in the colour of the timeline(s) concerned, what only one or two of the living
+  timelines have: floors of the rooms they entered, a cross where a monster died
+  in their world, a square on a door or switch they set off. A timeline has what
+  it did and what its ancestors did before it forked (the run's `visit`, `kill`,
+  `use`, `cross` and `shoot` events; uses count once, crossings only for
+  walk-over triggers, shots only for gun-triggered lines; teleporters and exits
+  are left out). Rooms every living timeline has stay grey.
 - **The collapse, read by read:** the 15 address spaces stacked, the same page
   map in each. The ancestor reads each world's bot memory (15 reads), then each of
   the 18 monsters in the 14 others (252): 267, all at the same addresses (one page
@@ -463,7 +478,11 @@ picture.
 - **Endings: a tombstone, then reclaimed.** A dead world's tile turns to static,
   an exited world's last frame darkens; three seconds later the tile shrinks away.
 - **One colour per world**, everywhere: its tile's border, its ghost's tint, its
-  arrow on the automap, the caption when it is the one watched.
+  arrow on the automap, the caption when it is the one watched. The colours are
+  Doom's own: its four marine colours (green, and the grey, brown and red its
+  translation tables make of it), then gold, blue, orange, pink, purple and tan
+  from its palette's ramps (PLAYPAL 116, 90, 64, 180, 161, 197, 216, 171, 252,
+  129); timeline n takes colour n mod 10. The explainer uses the same ones.
 
 Every edge, centre and zoom eases on a critically damped spring; a tile's zoom
 never lags so far that its picture stops filling it. Each tile keeps its own

@@ -384,6 +384,7 @@ typedef struct
     int      wp, x, y, health, kills;
     pid_t    pid;
     long     minflt, step_ns;              // for the tracer: page faults and time this tic
+    int      nnote, note[16][4];           // MV_Note this tic: kind, a, x, y
 } mv_slot_t;
 
 typedef struct
@@ -403,6 +404,25 @@ typedef struct
 static mv_shared_t *S;
 static int          mv_nomerge;   // -mvnomerge: report merges, do not perform them
 static ticcmd_t     tree_cmds[MAXPLAYERS];
+
+static int tl_me = -1;          // in a timeline: its slot
+
+void MV_Note(int kind, int a, int x, int y)
+{
+    mv_slot_t *s;
+
+    if (!S || tl_me < 0)
+        return;
+    s = &S->s[tl_me];
+    if (s->nnote < 16)
+    {
+        s->note[s->nnote][0] = kind;
+        s->note[s->nnote][1] = a;
+        s->note[s->nnote][2] = x;
+        s->note[s->nnote][3] = y;
+        s->nnote++;
+    }
+}
 
 static void tl_publish(int me, int event)
 {
@@ -499,6 +519,8 @@ static void tl_loop(int me)
 
                 getrusage(RUSAGE_SELF, &ru0);
                 clock_gettime(CLOCK_MONOTONIC, &t0);
+                tl_me = me;
+                s->nnote = 0;
                 event = bot_think(&tree_cmds[0]);
                 if (event != EV_DEAD && event != EV_EXIT)
                 {
@@ -829,6 +851,17 @@ void MV_Tree(void)
                 fprintf(fpos, "%d,%d,%d,%d,%d,%d,%08x\n", tic, s, sl->x, sl->y, sl->health, sl->kills, sl->canon);
             MVT_Tick(tic, s, sl->minflt, sl->step_ns);
 
+            if (fev)
+            {
+                static const char *nk[] = {"", "kill", "use", "cross", "shoot"};
+                int k;
+                for (k = 0; k < sl->nnote && k < 16; k++)
+                    if (sl->note[k][0] == MV_NOTE_KILL)    // other: x, wp: y
+                        fprintf(fev, "%d,kill,%d,%d,%d\n", tic, s, sl->note[k][2], sl->note[k][3]);
+                    else                                   // other: line, wp: special
+                        fprintf(fev, "%d,%s,%d,%d,%d\n", tic, nk[sl->note[k][0]], s, sl->note[k][1], sl->note[k][2]);
+                sl->nnote = 0;
+            }
             if (nav_mode && sl->wp >= 0 && sl->wp < NAV_MAXSEC && !seen[s][sl->wp])
             {
                 seen[s][sl->wp] = 1;

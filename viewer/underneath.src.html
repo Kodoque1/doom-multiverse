@@ -50,6 +50,11 @@ const glc = document.getElementById("gl"), ov = document.getElementById("ov"), g
 // alone owns; blue = a read from outside; green = equal.
 const C = {bg:"#0b0b0d", ink:"#ece9e4", mute:"#8d8880", own:"#f5b23a", read:"#8fb8ff", same:"#3ccf6e",
   exit:"#c48cff", dead:"#ff5a4f", kind:["#3b3b45", "#2a2a30", "#1e1e22"], frame:"#3a3a40"};
+// Each timeline its colour, everywhere (the same as in the video): Doom's four
+// marine colours, then six from its palette's ramps.
+const WCOL = ["#5bbf4f", "#ababab", "#bf7b4b", "#cb0000", "#ebdb57", "#5353ff", "#f37317", "#ff9b9b", "#cf00cf", "#b79f87"];
+const wc = s => WCOL[s % WCOL.length];
+const wrgb = s => { const h = wc(s); return [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255); };
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
 const lerp = (a, b, x) => a + (b - a) * x;
@@ -99,18 +104,18 @@ void main(){ float u=aPos.x*uRot.x+aPos.y*uRot.y; float d=-aPos.x*uRot.y+aPos.y*
 const FS_MESH = `precision mediump float; varying vec3 vCol; void main(){ gl_FragColor=vec4(vCol,1.); }`;
 // A path is a ribbon of constant width on screen; the shader shows the part
 // of it that lies between (now - window) and now.
-const VS_TRAIL = `attribute vec3 aA, aB; attribute vec2 aP, aTT; uniform vec4 uRot, uCam, uView; uniform float uWidth; varying float vT;
+const VS_TRAIL = `attribute vec3 aA, aB, aC; attribute vec2 aP, aTT; uniform vec4 uRot, uCam, uView; uniform float uWidth; varying float vT; varying vec3 vC;
 vec2 px(vec3 p){ float u=p.x*uRot.x+p.y*uRot.y; float d=-p.x*uRot.y+p.y*uRot.x; float v=d*uRot.w+p.z*uRot.z; return vec2(uView.z+(u-uCam.x)*uCam.z, uView.w-(v-uCam.y)*uCam.z); }
 void main(){ vec2 a=px(aA), b=px(aB), dir=b-a; float l=length(dir); dir = l>1e-4 ? dir/l : vec2(1.,0.);
-  vec2 p=mix(a,b,aP.x)+vec2(-dir.y,dir.x)*aP.y*uWidth*.5; vT=mix(aTT.x,aTT.y,aP.x);
+  vec2 p=mix(a,b,aP.x)+vec2(-dir.y,dir.x)*aP.y*uWidth*.5; vT=mix(aTT.x,aTT.y,aP.x); vC=aC;
   gl_Position=vec4(p.x/uView.x*2.-1., 1.-p.y/uView.y*2., 0., 1.); }`;
 const FS_TRAIL = `#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec4 uColor; uniform vec3 uTime; varying float vT;
-void main(){ float age=uTime.x-vT; if(age<0.||age>uTime.y) discard; gl_FragColor=vec4(uColor.rgb, uColor.a*(uTime.z>0. ? 1.-age/uTime.y : 1.)); }`;
+uniform vec4 uColor; uniform vec3 uTime; varying float vT; varying vec3 vC;
+void main(){ float age=uTime.x-vT; if(age<0.||age>uTime.y) discard; gl_FragColor=vec4(vC, uColor.a*(uTime.z>0. ? 1.-age/uTime.y : 1.)); }`;
 function program(vs, fs) {
   const p = gl.createProgram();
   for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
@@ -134,12 +139,14 @@ function build(run) {
   for (let i = 0; i < m.floors.length;) { zs.push(m.floors[i]); i += 2 + 2 * m.floors[i + 1]; }
   zs.sort((a, b) => a - b);
   const zlo = zs[Math.floor(zs.length * 0.05)], zhi = Math.max(zlo + 1, zs[Math.floor(zs.length * 0.95)]);
-  for (let i = 0; i < m.floors.length;) {
+  const fsecV = [];                                 // each floor vertex's sector, and which cell it is
+  for (let i = 0, c = 0; i < m.floors.length; c++) {
     const z = m.floors[i], n = m.floors[i + 1], k = i + 2, s = 0.10 + 0.10 * clamp((z - zlo) / (zhi - zlo), 0, 1);
     for (let j = 1; j < n - 1; j++)
-      for (const q of [0, j, j + 1]) v.push(m.floors[k + 2 * q], m.floors[k + 2 * q + 1], z, s, s, s * 1.08);
+      for (const q of [0, j, j + 1]) { v.push(m.floors[k + 2 * q], m.floors[k + 2 * q + 1], z, s, s, s * 1.08); fsecV.push(m.fsec ? m.fsec[c] : -1, c); }
     i = k + 2 * n;
   }
+  const nFloorV = fsecV.length / 2;
   for (let i = 0; i < m.walls.length; i += 6) {
     const [x1, y1, x2, y2, z0, z1] = m.walls.slice(i, i + 6), l = Math.hypot(x2 - x1, y2 - y1) || 1;
     const s = 0.19 + 0.15 * Math.abs((y2 - y1) / l * 0.8 - (x2 - x1) / l * 0.6);
@@ -147,17 +154,17 @@ function build(run) {
   }
   const t = [], jump = run.every * 40;
   for (const s in run.tracks) {
-    const tr = run.tracks[s], n = tr.xy.length / 2;
+    const tr = run.tracks[s], n = tr.xy.length / 2, [cr, cg, cb] = wrgb(+s);
     for (let i = 0; i + 1 < n; i++) {
       const ax = tr.xy[2 * i], ay = tr.xy[2 * i + 1], bx = tr.xy[2 * i + 2], by = tr.xy[2 * i + 3];
       if (Math.abs(bx - ax) + Math.abs(by - ay) > jump) continue;         // a teleporter
       const az = tr.z[i] + 6, bz = tr.z[i + 1] + 6, ta = tr.t0 + i * run.every, tb = ta + run.every;
-      for (const [e, sd] of [[0, -1], [1, -1], [1, 1], [0, -1], [1, 1], [0, 1]]) t.push(ax, ay, az, bx, by, bz, e, sd, ta, tb);
+      for (const [e, sd] of [[0, -1], [1, -1], [1, 1], [0, -1], [1, 1], [0, 1]]) t.push(ax, ay, az, bx, by, bz, e, sd, ta, tb, cr, cg, cb);
     }
   }
-  const o = {run, nMesh: v.length / 6, nTrail: t.length / 10, bounds: m.bounds};
+  const o = {run, nMesh: v.length / 6, nTrail: t.length / 13, bounds: m.bounds, base: new Float32Array(v), nFloorV: nFloorV, fsecV: fsecV, tintKey: ""};
   if (gl) {
-    o.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.vbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+    o.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.vbo); gl.bufferData(gl.ARRAY_BUFFER, o.base, gl.DYNAMIC_DRAW);
     o.tbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.tbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(t), gl.STATIC_DRAW);
   }
   o.pts = [];
@@ -177,6 +184,8 @@ function camUniforms(pr, cam) {
 function drawGL(o, cam, dim, trail) {
   let d0 = 1e9, d1 = -1e9;
   for (const c of o.corners) { const d = uvd(c[0], c[1], c[2])[2]; d0 = Math.min(d0, d); d1 = Math.max(d1, d); }
+  if (PT.A.aC !== undefined) gl.disableVertexAttribArray(PT.A.aC);
+  for (const n of ["aA", "aB", "aP", "aTT"]) if (PT.A[n] !== undefined) gl.disableVertexAttribArray(PT.A[n]);
   gl.useProgram(PM.p); camUniforms(PM, cam);
   gl.uniform2f(PM.U.uDepth, d0 - 50, d1 + 50); gl.uniform1f(PM.U.uDim, dim);
   gl.bindBuffer(gl.ARRAY_BUFFER, o.vbo);
@@ -189,8 +198,8 @@ function drawGL(o, cam, dim, trail) {
   gl.uniform1f(PT.U.uWidth, trail.width); gl.uniform4f(PT.U.uColor, 0.925, 0.914, 0.894, trail.alpha);
   gl.uniform3f(PT.U.uTime, trail.T, trail.window, trail.fade ? 1 : 0);
   gl.bindBuffer(gl.ARRAY_BUFFER, o.tbo);
-  for (const [n, size, off] of [["aA", 3, 0], ["aB", 3, 12], ["aP", 2, 24], ["aTT", 2, 32]]) {
-    gl.enableVertexAttribArray(PT.A[n]); gl.vertexAttribPointer(PT.A[n], size, gl.FLOAT, false, 40, off);
+  for (const [n, size, off] of [["aA", 3, 0], ["aB", 3, 12], ["aP", 2, 24], ["aTT", 2, 32], ["aC", 3, 40]]) {
+    gl.enableVertexAttribArray(PT.A[n]); gl.vertexAttribPointer(PT.A[n], size, gl.FLOAT, false, 52, off);
   }
   gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.drawArrays(gl.TRIANGLES, 0, o.nTrail);
@@ -227,6 +236,62 @@ function row(rows, t) {                            // the memory sample at or be
 const ownOf = (r, s) => { const k = r[1].indexOf(s); return k < 0 ? 0 : r[2][k]; };
 const SLOTS = Object.keys(LV.tracks).map(Number).sort((a, b) => a - b);
 for (const run of [LV, SM]) { run.parentOf = {}; for (const [, a, c] of run.events.fork) run.parentOf[c] = a; }
+
+// ------------------------------------------------------------------ where the timelines differ
+// Rooms entered, monsters killed, doors and switches set off (the run's events).
+// A world has what it did, and what its ancestors did before it forked.
+function haveTics(list) {
+  const own = {}, have = {};
+  for (let i = 0; i < list.length; i += 2) own[list[i]] = list[i + 1];
+  for (const s of SLOTS) {
+    let h = own[s] ?? Infinity;
+    const p = LV.parentOf[s];
+    if (p !== undefined && have[p] <= LV.tracks[s].b) h = Math.min(h, have[p]);
+    have[s] = h;
+  }
+  return have;
+}
+const DF = LV.diff || {rooms: [], kills: [], lines: []};
+const DROOMS = DF.rooms.map(([sec, l]) => [sec, haveTics(l)]);
+const DKILLS = DF.kills.map(([x, y, z, l]) => [x, y, z, haveTics(l)]);
+const DLINES = DF.lines.map(([x, y, z, kind, l]) => [x, y, z, kind, haveTics(l)]);
+// only what differs: what one or two of the living worlds have and the others do not
+function differ(have, live, T) {
+  const h = live.filter(s => have[s] <= T);
+  return h.length > 0 && h.length < live.length && h.length <= 2 ? h : null;
+}
+function tintFloors(o, T) {
+  if (!gl || !o.run.mesh.fsec) return;
+  const live = SLOTS.filter(s => at(LV, s, T)), tint = {};
+  if (live.length > 1) for (const [sec, have] of DROOMS) { const h = differ(have, live, T); if (h) tint[sec] = h; }
+  const key = JSON.stringify(tint);
+  if (key === o.tintKey) return;
+  o.tintKey = key;
+  const v = o.base.slice(0, o.nFloorV * 6);
+  for (let i = 0; i < o.nFloorV; i++) {
+    const h = tint[o.fsecV[2 * i]];
+    if (!h) continue;
+    const c = wrgb(h[o.fsecV[2 * i + 1] % h.length]);       // two worlds: every other cell
+    for (let k = 0; k < 3; k++) v[6 * i + 3 + k] = lerp(v[6 * i + 3 + k], c[k] * 0.55, 0.6);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, o.vbo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, v);
+}
+function diffMarks(T) {
+  const live = SLOTS.filter(s => at(LV, s, T));
+  if (live.length < 2) return;
+  for (const [x, y, z, kind, have] of DLINES) {               // a door, a switch: a small square
+    const h = differ(have, live, T); if (!h) continue;
+    const p = P(camL, x, y, z + 8);
+    h.forEach((s, i) => { g.fillStyle = wc(s); g.fillRect(p[0] - 3.5 + i * 4, p[1] - 3.5 - i * 4, 7, 7); });
+  }
+  g.lineWidth = 1.8;
+  for (const [x, y, z, have] of DKILLS) {                     // a monster dead there: a cross
+    const h = differ(have, live, T); if (!h) continue;
+    const p = P(camL, x, y, z + 4);
+    h.forEach((s, i) => { const q = [p[0] + i * 5, p[1] - i * 3]; g.strokeStyle = wc(s);
+      g.beginPath(); g.moveTo(q[0] - 3.5, q[1] - 3.5); g.lineTo(q[0] + 3.5, q[1] + 3.5); g.moveTo(q[0] + 3.5, q[1] - 3.5); g.lineTo(q[0] - 3.5, q[1] + 3.5); g.stroke(); });
+  }
+}
 const [KT, SURV] = LV.events.collapse;
 const GONE = SLOTS.filter(s => s !== SURV && lastOf(LV, s)[3] >= KT - LV.every && lastOf(LV, s)[3] <= KT);
 const FORK1 = LV.events.fork[0][0], FORK2 = LV.events.fork[1][0];   // until the second fork, two worlds
@@ -439,6 +504,7 @@ function drawLevel(T, o = {}) {
   // exits and deaths stay marked where they happened
   for (const [t, s] of LV.events.exit) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.fillStyle = C.exit; g.beginPath(); g.moveTo(p[0], p[1] - 4); g.lineTo(p[0] + 4, p[1]); g.lineTo(p[0], p[1] + 4); g.lineTo(p[0] - 4, p[1]); g.fill(); }
   for (const [t, s] of LV.events.death) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.globalAlpha = 0.8; marine(p, FACE_DEAD); g.globalAlpha = 1; }
+  if (!o.noDiff) diffMarks(T);
   // the worlds
   const twins = peel && live.length === 2;
   // a world born while this step plays comes out of its parent's face, over half a second
@@ -452,7 +518,7 @@ function drawLevel(T, o = {}) {
     }
     const side = s % 2 ? -1 : 1, blue = s === SURV && T >= KT && T < KT + 45;
     // two worlds in one spot are drawn a hair apart
-    const p = standee(camL, w, blue ? C.read : C.ink, faceAt(LV, s, T), twins ? side * faceH * 0.55 * (o.split ?? 1) * (1 - ease((T - FORK1 - 1) / 8)) : 0, blue ? C.read : null);
+    const p = standee(camL, w, blue ? C.read : wc(s), faceAt(LV, s, T), twins ? side * faceH * 0.55 * (o.split ?? 1) * (1 - ease((T - FORK1 - 1) / 8)) : 0, blue ? C.read : null);
     if (o.thread && o.slab) { g.strokeStyle = C.ink; g.globalAlpha = 0.3; g.lineWidth = 1; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(SLAB.x, SLAB.y + SLAB.h * (side > 0 ? 0.56 : 0.44)); g.stroke(); g.globalAlpha = 1; }
     if (peel && PRIV[s]) {
       const list = PRIV[s];
@@ -495,6 +561,7 @@ const trailFor = T => ({T, window: 420, fade: true, alpha: 0.5, width: 1.5});
 const HEX = (s, t) => (SM.hash[s] || [])[Math.floor(t)] || "";
 let T = 0, manual = null;
 const sweep = (a, b, secs) => t => lerp(a, b, ease(t / secs));
+const DIFF_T0 = Math.round(lerp(FORK2, KT, 0.45));
 
 // ------------------------------------------------------------------ how the worlds see each other
 // One mapping is not copied on write: MAP_SHARED, the same pages in every world.
@@ -524,6 +591,7 @@ function drawWindow(T, o = {}) {
     const y = rowY(s), on = alive.has(s), hi = !o.only || o.only.includes(s);
     g.globalAlpha = al0 * (on ? (hi ? 1 : 0.25) : 0.08);
     const fh = faceH; faceH = rh * 1.15; if (on) marine([B.x + rh * 0.6, y + rh * 1.05], faceAt(LV, s, T)); faceH = fh;
+    g.fillStyle = wc(s); g.fillRect(B.x + rh * 1.25, y + rh * 0.2, Math.max(2, rh * 0.25), Math.max(1, rh * 0.6));
     for (let k = 0; k < NE; k++) { g.fillStyle = k === 0 ? C.ink : C.kind[0]; g.fillRect(B.x + lab + k * cw, y + rh * 0.2, Math.max(1, cw - 1), Math.max(1, rh * 0.6)); }
   }
   g.globalAlpha = al0;
@@ -610,7 +678,7 @@ function drawStack(T, t) {
     g.globalAlpha = a;
     g.fillStyle = "rgba(11,11,13,0.96)"; g.fillRect(lx - 2, ly - 2, Sz + 4, SLAB.rows * cs + 4);
     g.globalAlpha = a * (k ? 0.55 : 1); g.drawImage(SLAB.cv, lx, ly, Sz, SLAB.rows * cs); g.globalAlpha = a;     // its own pages, the same map in every world
-    g.strokeStyle = k ? C.frame : C.ink; g.lineWidth = 1; g.strokeRect(lx - 1.5, ly - 1.5, Sz + 3, SLAB.rows * cs + 3);
+    g.strokeStyle = wc(s); g.globalAlpha = a * (k ? 0.6 : 1); g.lineWidth = k ? 1 : 1.5; g.strokeRect(lx - 1.5, ly - 1.5, Sz + 3, SLAB.rows * cs + 3); g.globalAlpha = a;
     const lit = (pg, when, col) => { if (t < when) return; const [px, py] = at2(k, pg), gr = 1 + 1.5 * (1 - ease((t - when) / 0.4));
       g.fillStyle = col; g.fillRect(px - gr, py - gr, cs + 2 * gr, cs + 2 * gr); };
     if (RD.brain >= 0) lit(RD.brain, tBrain(k), k === 0 && t >= 4.2 ? C.own : C.read);
@@ -693,7 +761,7 @@ const scenes = [
     for (const s of [2, 1, 0]) {                      // the parent drawn last, on top
       const w = at(SM, s, Math.min(tic, s === 2 ? 135.9 : 1e9)); if (!w) continue;
       if (s === 2 && tic >= 139) continue;           // inside its twin now
-      pos[s] = standee(camS, w, C.ink, faceAt(SM, s, tic), dx[s]);
+      pos[s] = standee(camS, w, wc(s), faceAt(SM, s, tic), dx[s]);
       const gone = s === 2 && merged;
       // on the pad world 0's own pages would sit under a face: they step out, and back after the merge
       g.globalAlpha = gone ? 1 - ease((tic - 136) / 4) : s === 0 ? 1 - ease((tic - 100) / 2) + ease((tic - 139) / 3) : 1;
@@ -713,8 +781,14 @@ const scenes = [
 {
   title: NW + " worlds, " + MB(RMAX / 1.04),
   detail: "One square: one page a world alone owns. As copies: " + MB(NW * MEM.n) + ".",
-  dur: 8, T: sweep(FORK2 - 4, KT - 66, 7.5), minExt: 1700, river: true,
+  dur: 8, T: sweep(FORK2 - 4, DIFF_T0, 7.5), minExt: 1700, river: true,
   draw(T) { drawLevel(T, {slab: true}); }
+},
+{
+  title: "Where they differ",
+  detail: "In each timeline's colour, what only one or two of them have: floors, the rooms they entered; crosses, monsters dead there; squares, the doors and switches they set off.",
+  dur: 9, T: sweep(DIFF_T0, KT - 66, 8.5), minExt: 1700, river: true,
+  draw(T) { drawLevel(T, {slab: true, dimSlab: 0.25}); }
 },
 {
   title: "One window, shared",
@@ -858,6 +932,7 @@ function frame(now) {
   if (gl) {
     gl.viewport(0, 0, glc.width, glc.height); gl.disable(gl.SCISSOR_TEST);
     gl.clearColor(0.043, 0.043, 0.051, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    tintFloors(GLV, s.T ? T : -1);
     drawGL(GLV, camL, dim, trail);
     if (s.inset) {
       const I = L.inset;
