@@ -82,6 +82,16 @@ Keys: Tab automap, left/right another timeline, A back to the automatic
 director, Esc quit. `-mvrecord out.mp4` records instead of opening a window
 (needs ffmpeg). Linux only: it is built on `fork`, shared memory and `/proc`.
 
+**Play it yourself.** One timeline at a time: F splits where you stand, Q opens
+the treemap of timelines to switch (arrows, Enter), C twice folds every other
+timeline into yours. The timelines you left replay as echoes beside you. The
+session is recorded and replays exactly.
+
+```sh
+build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
+    -multiverse -mvmode tree -mvmax 32 -mvrun 40000 -mvplay -mvdemo -mvplayrec mine.mvp -window
+```
+
 The IWAD is not included. [Freedoom](https://freedoom.github.io/) is free.
 
 ## Licence

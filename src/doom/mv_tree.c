@@ -37,6 +37,7 @@
 #include <semaphore.h>
 #include <sched.h>
 #include <sys/mman.h>
+#include <signal.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <sys/uio.h>
@@ -301,6 +302,8 @@ static int cn_id(const mobj_t *m)
     return -2;          // points at something no longer in the list
 }
 
+static int cn_nobot;            // mv_canon_game: the game's state alone
+
 static uint32_t mv_canon(void)
 {
     uint32_t h = 2166136261U;
@@ -314,7 +317,9 @@ static uint32_t mv_canon(void)
             cn_objs[cn_nobjs++] = (mobj_t *) th;
 
     CH(leveltime); CH(prndindex);
-    if (nav_mode)
+    if (cn_nobot)
+        ;                       // the game alone: what an echo must reproduce
+    else if (nav_mode)
         h = Nav_Hash(h);        // what the bot remembers is part of the world
     else
     {
@@ -367,13 +372,30 @@ static uint32_t mv_canon(void)
     return h;
 }
 
+static uint32_t mv_canon_game(void)
+{
+    uint32_t h;
+    cn_nobot = 1;
+    h = mv_canon();
+    cn_nobot = 0;
+    return h;
+}
+
 // ================================================================ the runner
 
-#define MV_SLOTS 2048
 
-enum { CMD_STEP, CMD_FORK, CMD_EXIT, CMD_COLLAPSE };
+#define MV_SLOTS 2048
+enum { CMD_STEP, CMD_FORK, CMD_EXIT, CMD_COLLAPSE, CMD_SNAP, CMD_SPAWN };
+
+// play mode (-mvplay): what each timeline played, so its echo can replay it
+#define MVP_TL   64                 // timelines in a session
+#define MVP_MAXT 40000              // game tics a timeline can record (19 minutes)
+typedef struct { ticcmd_t c[MVP_MAXT]; } mvp_rec_t;
+static mvp_rec_t *R;
 
 #define MV_COLLAPSE_MAX 1024
+#define MV_LINES_MAX    16384
+#define MV_SECT_MAX     8192
 
 typedef struct
 {
@@ -385,6 +407,15 @@ typedef struct
     pid_t    pid;
     long     minflt, step_ns;              // for the tracer: page faults and time this tic
     int      nnote, note[16][4];           // MV_Note this tic: kind, a, x, y
+    // play mode
+    int      as;                           // the timeline this process shows (an echo: another's)
+    int      src;                          // its commands: 0 the bot, 1 cmd_in, 2 the recording
+    int      fork_as, ff;                  // CMD_SPAWN: the echo's timeline, tics to fast-forward
+    int      fork_nobot;                   // CMD_FORK from a player's split: the bot takes no option
+    int      gt;                           // its gametic
+    int      sector;                       // the sector its marine stands in
+    uint32_t canon_g;                      // the game's state alone (no bot memory)
+    ticcmd_t cmd_in, cmd_out;
 } mv_slot_t;
 
 typedef struct
@@ -399,6 +430,13 @@ typedef struct
     int       collapse_x[MV_COLLAPSE_MAX], collapse_y[MV_COLLAPSE_MAX];
     uint8_t   brain[NAV_MAXSEC];    // the rooms remembered by all the other selves
     int       inherited;
+    // ...and what their automaps show: the lines any of them has seen
+    uint8_t   mapped[MV_LINES_MAX];
+    int       nmapped;
+    // play mode: the rooms (sectors) the other selves entered and the survivor did not
+    uint8_t   rooms[MV_SECT_MAX];
+    // play mode: timeline -> its recording, and the gametic its recording starts at
+    int       tl_of[MV_SLOTS], born[MVP_TL];
 } mv_shared_t;
 
 static mv_shared_t *S;
@@ -431,6 +469,8 @@ static void tl_publish(int me, int event)
 
     s->event = event;
     s->pid = getpid();
+    s->gt = gametic;
+    s->sector = mo && mo->subsector ? (int)(mo->subsector->sector - sectors) : -1;
     if (!mo)
     {
         s->k = bot_k;
@@ -443,11 +483,35 @@ static void tl_publish(int me, int event)
     s->health = players[0].health;
     s->kills = players[0].killcount;
     s->canon = mv_canon();      // every tic: the log carries it, so merges can be audited
+    if (R)
+        s->canon_g = mv_canon_game();
+}
+
+// a recorded command of timeline `as`, for the gametic it is at
+static ticcmd_t mvp_cmd(int as)
+{
+    int i = gametic - S->born[S->tl_of[as]];
+    ticcmd_t none;
+    if (i >= 0 && i < MVP_MAXT)
+        return R[S->tl_of[as]].c[i];
+    memset(&none, 0, sizeof(none));
+    return none;
+}
+
+#include <execinfo.h>
+static void tl_segv(int sig)
+{
+    void *bt[32];
+    int n = backtrace(bt, 32);
+    backtrace_symbols_fd(bt, n, 2);
+    _exit(128 + sig);
 }
 
 // The life of one timeline: wait for the coordinator, do what it says.
 static void tl_loop(int me)
 {
+    if (getenv("MV_DEBUG"))
+        signal(SIGSEGV, tl_segv);
     for (;;)
     {
         mv_slot_t *s = &S->s[me];
@@ -472,15 +536,64 @@ static void tl_loop(int me)
                     if (pid == 0)
                     {
                         me = s->fork_base + i - 1;
-                        bot_take(i, s->fork_k);
+                        S->s[me].as = me;
+                        if (!s->fork_nobot)
+                            bot_take(i, s->fork_k);
                         tl_publish(me, EV_NONE);
                         goto next;
                     }
                 }
-                bot_take(0, s->fork_k);
+                if (!s->fork_nobot)
+                    bot_take(0, s->fork_k);
                 tl_publish(me, EV_NONE);
                 sem_post(&S->done);
                 break;
+
+            case CMD_SNAP:
+            {
+                // play mode: a copy of this timeline as it is now, asleep, from
+                // which echoes will be forked
+                pid_t pid = fork();
+                if (pid < 0)
+                    I_Error("mv: fork failed");
+                if (pid == 0)
+                {
+                    me = s->fork_base;
+                    S->s[me].as = -2;
+                    S->s[me].pid = getpid();
+                    goto next;
+                }
+                sem_post(&S->done);
+                break;
+            }
+
+            case CMD_SPAWN:
+            {
+                // play mode, to a snapshot: an echo of timeline fork_as, brought
+                // forward ff tics by replaying what that timeline played
+                pid_t pid = fork();
+                if (pid < 0)
+                    I_Error("mv: fork failed");
+                if (pid == 0)
+                {
+                    int n = s->ff;
+                    me = s->fork_base;
+                    S->s[me].as = s->fork_as;
+                    tl_me = -1;
+                    for (i = 0; i < n && gamestate == GS_LEVEL; i++)
+                    {
+                        tree_cmds[0] = mvp_cmd(S->s[me].as);
+                        netcmds = tree_cmds;
+                        G_Ticker();
+                        gametic++;
+                    }
+                    MVD_Timeline(S->s[me].as, gametic);
+                    tl_publish(me, EV_NONE);
+                    sem_post(&S->done);
+                    goto next;
+                }
+                break;          // the snapshot sleeps on: its echo answers
+            }
 
             case CMD_COLLAPSE:
                 // This universe survives the collapse and inherits every kill made
@@ -508,6 +621,20 @@ static void tl_loop(int me)
                 }
                 // ...and their memories: every room any other self has been in
                 S->inherited = nav_mode ? Nav_Inherit(S->brain) : 0;
+                // ...and their automaps: every line any other self has seen
+                S->nmapped = 0;
+                for (i = 0; i < numlines && i < MV_LINES_MAX; i++)
+                {
+                    int f = lines[i].frontsector ? (int)(lines[i].frontsector - sectors) : -1;
+                    int b = lines[i].backsector ? (int)(lines[i].backsector - sectors) : -1;
+                    if ((f >= 0 && f < MV_SECT_MAX && S->rooms[f]) || (b >= 0 && b < MV_SECT_MAX && S->rooms[b]))
+                        S->mapped[i] = 1;       // play mode: around a room another self entered
+                    if (S->mapped[i] && !(lines[i].flags & ML_MAPPED))
+                    {
+                        lines[i].flags |= ML_MAPPED;
+                        S->nmapped++;
+                    }
+                }
                 tl_publish(me, EV_NONE);
                 sem_post(&S->done);
                 break;
@@ -519,9 +646,21 @@ static void tl_loop(int me)
 
                 getrusage(RUSAGE_SELF, &ru0);
                 clock_gettime(CLOCK_MONOTONIC, &t0);
-                tl_me = me;
+                tl_me = s->as == me ? me : -1;     // an echo logs nothing: it already happened
                 s->nnote = 0;
-                event = bot_think(&tree_cmds[0]);
+                if (s->src == 1)
+                {
+                    tree_cmds[0] = s->cmd_in;          // the player's
+                    event = EV_NONE;
+                }
+                else if (s->src == 2)
+                {
+                    tree_cmds[0] = mvp_cmd(s->as);     // the recording's
+                    event = EV_NONE;
+                }
+                else
+                    event = bot_think(&tree_cmds[0]);
+                s->cmd_out = tree_cmds[0];
                 if (event != EV_DEAD && event != EV_EXIT)
                 {
                     netcmds = tree_cmds;
@@ -532,7 +671,7 @@ static void tl_loop(int me)
                     event = EV_DEAD;
                 if (gamestate != GS_LEVEL)
                     event = EV_EXIT;    // it pressed the exit: this timeline finished the level
-                MVD_Timeline(me, gametic);   // where it is, and its frame if someone watches
+                MVD_Timeline(s->as >= 0 ? s->as : me, gametic);   // where it is, and its frame if someone watches
                 tl_publish(me, event);
                 clock_gettime(CLOCK_MONOTONIC, &t1);
                 getrusage(RUSAGE_SELF, &ru1);
@@ -591,6 +730,8 @@ static void trace_live(int nslots, const int *live, int tag)
     MVT_FramesTagged(tag, n, sl, pd);
 }
 
+static int collapse_into = -1;  // play mode: the survivor is the timeline being played
+
 static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
 {
     static uint8_t mind[MV_SLOTS][NAV_MAXSEC];
@@ -621,6 +762,8 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
                 || (S->s[s].kills == S->s[best].kills && S->s[s].health > S->s[best].health))))
             best = s;
     }
+    if (collapse_into >= 0 && collapse_into < nslots && live[collapse_into])
+        best = collapse_into;
     if (best < 0)
         return -1;
 
@@ -651,6 +794,22 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
         union_dead += mine || any;
         if (any && !mine && S->ncollapse < MV_COLLAPSE_MAX)
             S->collapse_addr[S->ncollapse++] = (uintptr_t) m;
+    }
+
+    // what their automaps show: the level's lines sit at the same address in every
+    // universe; one read each, and the lines any of the others has seen
+    memset(S->mapped, 0, sizeof(S->mapped));
+    {
+        static line_t buf[MV_LINES_MAX];
+        int nl = numlines < MV_LINES_MAX ? numlines : MV_LINES_MAX, k;
+        for (s = 0; s < nslots; s++)
+            if (live[s] && s != best && mv_peek(S->s[s].pid, lines, buf, nl * sizeof(line_t)) == 0)
+            {
+                MVT_Read(tic, s, lines, nl * sizeof(line_t), "automap");
+                reads++;
+                for (k = 0; k < nl; k++)
+                    S->mapped[k] |= (buf[k].flags & ML_MAPPED) != 0;
+            }
     }
 
     // what the others saw: the union of their memories
@@ -694,11 +853,512 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
         if (fev) fprintf(fev, "%d,collapse_kill,%d,%d,%d\n", tic, best, S->collapse_x[s], S->collapse_y[s]);
     if (fev) fprintf(fev, "%d,collapse_reads,%d,%d,%d\n", tic, best, reads, n + 1);
     if (fev) fprintf(fev, "%d,collapse_rooms,%d,%d,%d\n", tic, best, S->inherited, S->collapsed);
+    if (fev) fprintf(fev, "%d,collapse_automap,%d,%d,-1\n", tic, best, S->nmapped);
     printf("collapse at tic %d: %d universes into timeline %d (%d memory reads). It had killed %d of "
            "%d monsters; the union of all universes, %d; the collapse killed %d more. "
-           "It inherited the memory of %d rooms it had never been in.\n",
-           tic, n + 1, best, reads, best_dead, total, union_dead, S->collapsed, S->inherited);
+           "It inherited the memory of %d rooms it had never been in, and %d lines of automap.\n",
+           tic, n + 1, best, reads, best_dead, total, union_dead, S->collapsed, S->inherited, S->nmapped);
     return best;
+}
+
+
+// ================================================================ play mode
+//
+// -mvplay: one timeline at a time. The player (the bot, -mvplaybot; or the
+// recording, -mvplayback FILE) plays the active timeline; the others are paused
+// processes, not stepped. A split forks the active timeline: the copy waits,
+// paused, where it was born. A switch makes another timeline active, at its own
+// game tic. A collapse folds every timeline into the active one.
+//
+// Every timeline's commands are recorded, from its birth, with a sleeping
+// snapshot of it at its birth. The other timelines are shown by echoes: forked
+// from a snapshot, an echo replays what its timeline played, in step with the
+// active one's game tic, and writes into that timeline's row of the shared window
+// (ghosts, screens, the automap arrows). An echo that reaches the end of its
+// timeline's recording stops there, frozen where the player left it; its game
+// state must then be that timeline's exactly (checked: same hash).
+//
+// -mvplayrec FILE writes the session; -mvplayback FILE replays it (headless,
+// with the tracer if wanted): the same states, tic for tic.
+
+typedef struct
+{
+    int  slot, tl, parent, born, gt, snap, snap_gt, state, echo, echo_gt, end_canon_ok;
+    uint32_t end_canon;
+} mvp_t;
+enum { MVP_PAUSED, MVP_ACTIVE, MVP_DEAD, MVP_EXIT, MVP_GONE };
+typedef struct { int p, kind, a, b, k; } mvp_ev_t;
+enum { MVP_SPLIT, MVP_SWITCH, MVP_COLLAPSE, MVP_END };
+
+static mvp_t    tls[MVP_TL];
+static uint8_t  mvp_seen[MVP_TL][MV_SECT_MAX];   // the rooms each timeline has entered
+static int      ntl, mvp_nslots;
+static mvp_ev_t pev[4096];
+static int      npev;
+
+static int mvp_newslot(void)
+{
+    if (mvp_nslots >= MV_SLOTS)
+        I_Error("mv: out of slots");
+    S->s[mvp_nslots].as = -1;
+    return mvp_nslots++;
+}
+
+static void mvp_cmd_to(int slot, int cmd)
+{
+    S->s[slot].cmd = cmd;
+    sem_post(&S->s[slot].go);
+}
+
+static int mvp_by_slot(int slot)
+{
+    int i;
+    for (i = 0; i < ntl; i++)
+        if (tls[i].slot == slot)
+            return i;
+    return -1;
+}
+
+// a sleeping copy of timeline i as it is now: its echoes start there
+static void mvp_snapshot(int i)
+{
+    int sn = mvp_newslot();
+    S->s[tls[i].slot].fork_base = sn;
+    mvp_cmd_to(tls[i].slot, CMD_SNAP);
+    sem_wait(&S->done);
+    if (tls[i].snap >= 0)
+        mvp_cmd_to(tls[i].snap, CMD_EXIT);     // the older one is no longer needed
+    tls[i].snap = sn;
+    tls[i].snap_gt = tls[i].gt;
+}
+
+static void mvp_kill_echo(int i)
+{
+    if (tls[i].echo >= 0)
+        mvp_cmd_to(tls[i].echo, CMD_EXIT);
+    tls[i].echo = -1;
+}
+
+// an echo of timeline i at game tic T (or where its recording ends, if sooner)
+static void mvp_spawn_echo(int i, int T)
+{
+    int e, to = T < tls[i].gt ? T : tls[i].gt;
+    if (tls[i].snap < 0 || to < tls[i].snap_gt)
+        return;
+    e = mvp_newslot();
+    S->s[tls[i].snap].fork_base = e;
+    S->s[tls[i].snap].fork_as = tls[i].slot;
+    S->s[tls[i].snap].ff = to - tls[i].snap_gt;
+    mvp_cmd_to(tls[i].snap, CMD_SPAWN);
+    sem_wait(&S->done);
+    tls[i].echo = e;
+    tls[i].echo_gt = to;
+    MVD_Show(tls[i].slot, 1);
+}
+
+// the active timeline's game tic changed (a switch): every echo again, there
+static void mvp_echoes(int active, int T)
+{
+    int i;
+    for (i = 0; i < ntl; i++)
+    {
+        mvp_kill_echo(i);
+        if (i == active || tls[i].state != MVP_PAUSED)
+            continue;
+        if (tls[i].snap_gt <= T)
+            mvp_spawn_echo(i, T);
+        else
+            MVD_Show(tls[i].slot, 0);       // not born yet, at this game tic
+    }
+}
+
+static void mvp_log_event(FILE *fev, FILE *frec, int p, int kind, int a, int b, int k)
+{
+    static const char *nm[] = {"split", "switch", "collapse", "end"};
+    if (fev) fprintf(fev, "%d,play_%s,%d,%d,%d\n", p, nm[kind], a, b, k);
+    if (frec) fprintf(frec, "%s %d %d %d %d\n", nm[kind], p, a, b, k);
+}
+
+static void mvp_load(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    char w[32];
+    if (!f)
+        I_Error("mv: cannot read %s", path);
+    while (fscanf(f, "%31s", w) == 1)
+    {
+        if (!strcmp(w, "cmds"))
+        {
+            int tl, born, n, j;
+            if (fscanf(f, "%d %d %d", &tl, &born, &n) != 3 || tl < 0 || tl >= MVP_TL || n > MVP_MAXT)
+                I_Error("mv: bad recording");
+            for (j = 0; j < n; j++)
+            {
+                int fm, sm, at, ch, bt;
+                ticcmd_t *c = &R[tl].c[j];
+                if (fscanf(f, "%d %d %d %d %d", &fm, &sm, &at, &ch, &bt) != 5)
+                    I_Error("mv: bad recording");
+                memset(c, 0, sizeof(*c));
+                c->forwardmove = fm; c->sidemove = sm; c->angleturn = at; c->chatchar = ch; c->buttons = bt;
+            }
+        }
+        else if (npev < 4096)
+        {
+            static const char *nm[] = {"split", "switch", "collapse", "end"};
+            mvp_ev_t *e = &pev[npev];
+            int k;
+            if (fscanf(f, "%d %d %d %d", &e->p, &e->a, &e->b, &e->k) != 4)
+                continue;
+            for (k = 0; k < 4; k++)
+                if (!strcmp(w, nm[k]))
+                    e->kind = k;
+            npev++;
+        }
+    }
+    fclose(f);
+}
+
+static void mvp_session(int run, int *nslots_io, FILE *fev, const char *out)
+{
+    FILE *fplay = NULL, *frec = NULL;
+    static int live[MV_SLOTS], shown[MV_SLOTS];
+    int p, i, active = 0, back = 0, next_ev = 0, splits = 0, switches = 0, collapses = 0, mismatches = 0, checks = 0;
+    int last_split = -1000, last_switch = 0, collapse_p = -1, cap = 5, stint = 700;
+    int bot = M_CheckParm("-mvplaybot") > 0, q, human = 0, waiting = 0;
+    const char *recpath = NULL, *backpath = NULL;
+
+    if ((q = M_CheckParmWithArgs("-mvplayrec", 1)))
+        recpath = myargv[q + 1];
+    if ((q = M_CheckParmWithArgs("-mvplayback", 1)))
+        backpath = myargv[q + 1];
+    if ((q = M_CheckParmWithArgs("-mvplaycap", 1)))
+        cap = atoi(myargv[q + 1]);
+    if ((q = M_CheckParmWithArgs("-mvplaystint", 1)))
+        stint = atoi(myargv[q + 1]);
+    if ((q = M_CheckParmWithArgs("-mvplaycollapse", 1)))
+        collapse_p = atoi(myargv[q + 1]);
+    back = backpath != NULL;
+    if (back)
+        mvp_load(backpath);
+    human = !bot && !back && MVD_Human();
+    if (!bot && !back && !human)
+        I_Error("-mvplay: who plays? -mvplaybot, -mvplayback FILE, or -mvdemo (you)");
+    if (out)
+    {
+        char path[512];
+        snprintf(path, sizeof(path), "%s.play.csv", out);
+        fplay = fopen(path, "w");
+        if (fplay) fprintf(fplay, "p,tl,gt,x,y,health,kills,role,canon\n");
+    }
+    if (recpath && !back)
+        frec = fopen(recpath, "w");
+    if (frec) fprintf(frec, "mvplay 1\n");
+
+    mvp_nslots = *nslots_io;
+    // timeline 0: the trunk, already forked at slot 0
+    memset(tls, 0, sizeof(tls));
+    tls[0].slot = 0; tls[0].tl = 0; tls[0].parent = -1; tls[0].state = MVP_ACTIVE;
+    tls[0].snap = tls[0].echo = -1;
+    ntl = 1;
+    S->tl_of[0] = 0;
+    while (!S->s[0].pid)
+        sched_yield();
+    tls[0].gt = tls[0].born = S->s[0].gt;
+    S->born[0] = tls[0].born;
+    mvp_snapshot(0);
+    MVD_Play(0);
+
+    for (p = 0; p < run; p++)
+    {
+        int n, a = tls[active].slot, ev, split_k = 0, want_switch = -1, want_collapse = 0, end = 0;
+        mv_slot_t *sl = &S->s[a];
+        int stepping = tls[active].state == MVP_ACTIVE;    // or the player is choosing where to go on
+
+        // 1. this tic: the active timeline, and every echo still within its recording
+        for (i = 0; i < mvp_nslots; i++)
+            live[i] = shown[i] = 0;
+        for (i = 0; i < ntl; i++)
+            if (tls[i].state == MVP_PAUSED || tls[i].state == MVP_ACTIVE)
+                shown[tls[i].slot] = 1;
+        if (!MVD_BeforeTic(p, shown, mvp_nslots))
+            break;
+        if (human)
+        {
+            int hs, hw, hc, hq;
+            MVD_Input(&sl->cmd_in, &hs, &hw, &hc, &hq);
+            if (hs) split_k = 2;
+            if (hw >= 0) want_switch = mvp_by_slot(hw);
+            if (hc) want_collapse = 1;
+            if (hq) end = 1;
+        }
+        sl->src = back ? 2 : bot ? 0 : 1;
+        n = 0;
+        if (stepping)
+        {
+            mvp_cmd_to(a, CMD_STEP);
+            n = 1;
+        }
+        for (i = 0; i < ntl; i++)
+            if (tls[i].echo >= 0 && tls[i].echo_gt < tls[i].gt)
+            {
+                S->s[tls[i].echo].src = 2;
+                mvp_cmd_to(tls[i].echo, CMD_STEP);
+                tls[i].echo_gt++;
+                n++;
+            }
+        while (n--)
+            sem_wait(&S->done);
+
+        // 2. what happened: record the active timeline's command, log, check the echoes
+        if (stepping && sl->sector >= 0 && sl->sector < MV_SECT_MAX && !mvp_seen[active][sl->sector])
+        {
+            mvp_seen[active][sl->sector] = 1;
+            if (fev) fprintf(fev, "%d,visit,%d,-1,%d\n", p, a, sl->sector);
+        }
+        {
+            mvp_t *t = &tls[active];
+            int j = t->gt - t->born;
+            if (stepping && !back && j >= 0 && j < MVP_MAXT)
+                R[t->tl].c[j] = sl->cmd_out;
+            t->gt = sl->gt;
+            if (fplay && stepping)
+                fprintf(fplay, "%d,%d,%d,%d,%d,%d,%d,a,%08x\n", p, a, t->gt, sl->x, sl->y, sl->health, sl->kills, sl->canon_g);
+        }
+        for (i = 0; i < ntl; i++)
+            if (tls[i].echo >= 0)
+            {
+                mv_slot_t *es = &S->s[tls[i].echo];
+                if (fplay)
+                    fprintf(fplay, "%d,%d,%d,%d,%d,%d,%d,e,%08x\n", p, tls[i].slot, es->gt, es->x, es->y, es->health, es->kills, es->canon_g);
+                // an echo at the end of its timeline's recording must be that timeline, exactly
+                if (tls[i].echo_gt == tls[i].gt && !tls[i].end_canon_ok)
+                {
+                    checks++;
+                    tls[i].end_canon_ok = 1;
+                    if (es->canon_g != tls[i].end_canon)
+                    {
+                        mismatches++;
+                        if (fev) fprintf(fev, "%d,echo_mismatch,%d,%08x,%08x\n", p, tls[i].slot, es->canon_g, tls[i].end_canon);
+                    }
+                }
+            }
+        if (fev)
+        {
+            static const char *nk[] = {"", "kill", "use", "cross", "shoot"};
+            int k;
+            for (k = 0; k < sl->nnote && k < 16; k++)
+                if (sl->note[k][0] == MV_NOTE_KILL)
+                    fprintf(fev, "%d,kill,%d,%d,%d\n", p, a, sl->note[k][2], sl->note[k][3]);
+                else
+                    fprintf(fev, "%d,%s,%d,%d,%d\n", p, nk[sl->note[k][0]], a, sl->note[k][1], sl->note[k][2]);
+            sl->nnote = 0;
+        }
+        ev = stepping ? sl->event : EV_NONE;
+        if (ev == EV_DEAD || ev == EV_EXIT)
+        {
+            tls[active].state = ev == EV_DEAD ? MVP_DEAD : MVP_EXIT;
+            if (fev) fprintf(fev, "%d,%s,%d,-1,%d\n", p, ev == EV_DEAD ? "death" : "exit", a, tls[active].gt);
+            MVD_Event(p, ev == EV_DEAD ? MVD_DEATH : MVD_EXIT, a, -1);
+        }
+
+        // 3. what the player does: the recording's actions at this tic, or the bot player's
+        if (back)
+            while (next_ev < npev && pev[next_ev].p == p)
+            {
+                mvp_ev_t *e = &pev[next_ev++];
+                if (e->kind == MVP_SPLIT) split_k = 2;
+                if (e->kind == MVP_SWITCH) want_switch = mvp_by_slot(e->b);
+                if (e->kind == MVP_COLLAPSE) want_collapse = 1;
+                if (e->kind == MVP_END) end = 1;
+            }
+        else if (bot)
+        {
+            int nalive = 0, best = -1;
+            for (i = 0; i < ntl; i++)
+            {
+                nalive += tls[i].state == MVP_PAUSED || tls[i].state == MVP_ACTIVE;
+                if (tls[i].state == MVP_PAUSED && (best < 0 || tls[i].gt < tls[best].gt))
+                    best = i;
+            }
+            // at a doorway with k ways, the bot player splits, if it may
+            if (ev == EV_DECISION && (nav_mode ? sl->k : 2) >= 2 && nalive < cap && p - last_split >= 175 && collapse_p != -2)
+                split_k = 2;
+            // a stint in each timeline, then the least played one
+            if (best >= 0 && (tls[active].state != MVP_ACTIVE || (p - last_switch >= stint && p - last_split >= 210)))
+                want_switch = best;
+            if (collapse_p >= 0 && p >= collapse_p && nalive > 1 && tls[active].state == MVP_ACTIVE)
+            {
+                want_collapse = 1;
+                want_switch = -1;
+                collapse_p = -2;    // once
+            }
+        }
+        if (ev == EV_DECISION && !split_k)
+        {
+            // the bot at a doorway decides alone
+            sl->cmd = CMD_FORK;
+            sl->fork_k = 1;
+            sl->fork_nobot = 0;
+            sl->fork_base = mvp_nslots;
+            sem_post(&sl->go);
+            sem_wait(&S->done);
+        }
+
+        // 4. the player's actions, always in this order: split, collapse, switch
+        if (split_k && tls[active].state == MVP_ACTIVE && ntl < MVP_TL)
+        {
+            int c = mvp_newslot(), j = ntl++;
+            S->s[c].as = c;
+            S->s[c].pid = 0;
+            sl->cmd = CMD_FORK;
+            sl->fork_k = 2;
+            sl->fork_nobot = !(bot && !back && ev == EV_DECISION);   // the bot's doorway, or the player's own split
+            sl->fork_base = c;
+            sem_post(&sl->go);
+            sem_wait(&S->done);
+            while (!S->s[c].pid)
+                sched_yield();
+            memset(&tls[j], 0, sizeof(tls[j]));
+            tls[j].slot = c; tls[j].tl = j; tls[j].parent = a; tls[j].state = MVP_PAUSED;
+            tls[j].snap = tls[j].echo = -1;
+            tls[j].born = tls[j].gt = tls[active].gt;
+            S->tl_of[c] = j;
+            S->born[j] = tls[j].born;
+            memcpy(mvp_seen[j], mvp_seen[active], sizeof(mvp_seen[j]));   // it remembers its past
+            mvp_snapshot(j);
+            tls[j].end_canon = S->s[c].canon_g;
+            MVD_Event(p, MVD_FORK, a, c);
+            mvp_spawn_echo(j, tls[active].gt);      // it stands where it was born
+            mvp_log_event(fev, frec, p, MVP_SPLIT, a, c, 2);
+            splits++;
+            last_split = p;
+        }
+        if (want_collapse && tls[active].state == MVP_ACTIVE)
+        {
+            int k, folded = 0;
+            for (k = 0; k < mvp_nslots; k++)
+                live[k] = 0;
+            for (k = 0; k < ntl; k++)
+            {
+                mvp_kill_echo(k);
+                if (tls[k].state == MVP_PAUSED || tls[k].state == MVP_ACTIVE)
+                    live[tls[k].slot] = 1;
+            }
+            collapse_into = tls[active].slot;
+            {
+                // the rooms the others entered and the survivor did not: its automap gains them
+                int r, nr = 0;
+                memset(S->rooms, 0, sizeof(S->rooms));
+                for (k = 0; k < ntl; k++)
+                    if (k != active && tls[k].state == MVP_PAUSED)
+                        for (r = 0; r < MV_SECT_MAX; r++)
+                            if (mvp_seen[k][r] && !mvp_seen[active][r] && !S->rooms[r])
+                            {
+                                S->rooms[r] = 1;
+                                nr++;
+                            }
+                for (r = 0; r < MV_SECT_MAX; r++)
+                    if (S->rooms[r])
+                    {
+                        mvp_seen[active][r] = 1;
+                        if (fev) fprintf(fev, "%d,inherit,%d,-1,%d\n", p, tls[active].slot, r);
+                    }
+                if (fev) fprintf(fev, "%d,play_rooms,%d,%d,-1\n", p, tls[active].slot, nr);
+            }
+            if (mv_collapse(mvp_nslots, live, p, fev) >= 0)
+            {
+                for (k = 0; k < ntl; k++)
+                    if (tls[k].state == MVP_PAUSED)
+                    {
+                        tls[k].state = MVP_GONE;
+                        if (tls[k].snap >= 0)
+                            mvp_cmd_to(tls[k].snap, CMD_EXIT);
+                        tls[k].snap = -1;
+                        folded++;
+                    }
+                MVD_FoldResult(tls[active].slot, folded + 1, S->inherited, S->collapsed);
+                mvp_snapshot(active);   // the survivor changed: its echoes start from here
+                collapses++;
+                mvp_log_event(fev, frec, p, MVP_COLLAPSE, tls[active].slot, folded, 0);
+            }
+            collapse_into = -1;
+            memset(S->rooms, 0, sizeof(S->rooms));
+        }
+        if (want_switch >= 0 && want_switch != active && tls[want_switch].state == MVP_PAUSED)
+        {
+            int from = active;
+            if (tls[active].state == MVP_ACTIVE)
+            {
+                tls[active].state = MVP_PAUSED;
+                tls[active].end_canon = S->s[tls[active].slot].canon_g;
+                tls[active].end_canon_ok = 0;
+            }
+            active = want_switch;
+            tls[active].state = MVP_ACTIVE;
+            mvp_kill_echo(active);
+            MVD_Show(tls[active].slot, 1);
+            MVD_Play(tls[active].slot);
+            mvp_echoes(active, tls[active].gt);
+            mvp_log_event(fev, frec, p, MVP_SWITCH, tls[from].slot, tls[active].slot, tls[active].gt);
+            switches++;
+            last_switch = p;
+        }
+        if (tls[active].state != MVP_ACTIVE)
+        {
+            int k, any = 0;
+            for (k = 0; k < ntl; k++)
+                any |= tls[k].state == MVP_PAUSED;
+            if (!any)
+                end = 1;            // dead or out, and nowhere left to go
+            else if (human && !waiting)
+                MVD_PickNext();     // dead or out here: the player picks another timeline
+            waiting = 1;
+        }
+        else
+            waiting = 0;
+
+        // a timeline born at the game tic the player has reached: its echo appears
+        for (i = 0; i < ntl; i++)
+            if (i != active && tls[i].state == MVP_PAUSED && tls[i].echo < 0 && tls[i].snap_gt <= tls[active].gt)
+                mvp_spawn_echo(i, tls[active].gt);
+
+        MVD_AfterTic(p, shown, mvp_nslots);
+        while (waitpid(-1, NULL, WNOHANG) > 0)
+            ;
+        if (end)
+            break;
+    }
+
+    mvp_log_event(fev, frec, p, MVP_END, tls[active].slot, 0, 0);
+    if (frec)
+    {
+        for (i = 0; i < ntl; i++)
+        {
+            int j, n = tls[i].gt - S->born[i];
+            if (n < 0) n = 0;
+            fprintf(frec, "cmds %d %d %d\n", i, S->born[i], n);
+            for (j = 0; j < n; j++)
+            {
+                ticcmd_t *c = &R[i].c[j];
+                fprintf(frec, "%d %d %d %d %d\n", c->forwardmove, c->sidemove, c->angleturn, c->chatchar, c->buttons);
+            }
+        }
+        fclose(frec);
+    }
+    printf("play: %d tics of play, %d timelines, %d splits, %d switches, %d collapses; "
+           "echoes checked at their end: %d, mismatches: %d\n", p, ntl, splits, switches, collapses, checks, mismatches);
+    for (i = 0; i < ntl; i++)
+        printf("  timeline %d (slot %d, from %d): born at gametic %d, now %d, %s\n", i, tls[i].slot,
+               tls[i].parent, S->born[i], tls[i].gt,
+               (const char *[]){"paused", "active", "dead", "exited", "folded"}[tls[i].state]);
+    if (fplay) fclose(fplay);
+    for (i = 0; i < mvp_nslots; i++)
+        if (S->s[i].pid)
+        {
+            S->s[i].cmd = CMD_EXIT;
+            sem_post(&S->s[i].go);
+        }
+    *nslots_io = mvp_nslots;
 }
 
 // ---------------------------------------------------------------- coordinator
@@ -762,7 +1422,18 @@ void MV_Tree(void)
         I_Error("mv: no shared memory");
     sem_init(&S->done, 1, 0);
     for (i = 0; i < MV_SLOTS; i++)
+    {
         sem_init(&S->s[i].go, 1, 0);
+        S->s[i].as = -1;
+    }
+    S->s[0].as = 0;
+    if (M_CheckParm("-mvplay"))
+    {
+        // what every timeline plays, shared by all: the echoes replay it
+        R = mmap(NULL, sizeof(mvp_rec_t) * MVP_TL, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (R == MAP_FAILED)
+            I_Error("mv: no memory for the recording");
+    }
     MVD_Init(MV_SLOTS);         // -mvdemo / -mvrecord: frames shared by every timeline
 
     // Timelines fork from timelines, so most of them are not this process's
@@ -815,6 +1486,19 @@ void MV_Tree(void)
                                : (m->flags & MF_SPECIAL) ? "item" : "thing", m, sizeof(*m));
                 }
         }
+    }
+
+    if (R)
+    {
+        mvp_session(run, &nslots, fev, (p = M_CheckParmWithArgs("-mvout", 1)) ? myargv[p + 1] : NULL);
+        if (fpos) fclose(fpos);
+        if (fev) fclose(fev);
+        MVT_Close();
+        MVD_End();
+        while (wait(NULL) > 0)
+            ;
+        fflush(stdout);
+        exit(0);
     }
 
     for (tic = 0; tic < run; tic++)

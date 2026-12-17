@@ -580,6 +580,65 @@ build/src/chocolate-doom ... -mvcollapseat 3 -mvnoscreens -mvout folds -mvrecord
 python3 tools/cut_highlights.py folds.mp4 folds.log folds folding.mp4 4
 ```
 
+## Playing it
+
+`-mvplay` hands the multiverse to one player. Every timeline is still a forked
+process, but only one is played at a time; the others wait, paused. The player
+can:
+
+- **split** (F): the timeline forks where it stands, and play goes on in one
+  half while the other half waits;
+- **switch** (Q): the treemap of every timeline opens, each tile showing its
+  own world; the arrows move across it, Enter goes there;
+- **collapse** (C twice): every waiting timeline folds into the one being
+  played, through the same `process_vm_readv` merge as before (monsters killed
+  anywhere are dead here, and the automap gains the rooms the others saw).
+
+When the played timeline dies or leaves the level, the treemap opens to pick
+another. Esc ends the session.
+
+**Echoes.** Nobody plays the waiting timelines, so they would stand still. They
+don't. Each timeline keeps a snapshot process from its birth, and the commands
+played in it are recorded. When the player is in a timeline at game tic T,
+every other timeline whose recording reaches T has an echo: a process forked
+from its snapshot, fast-forwarded through its own commands, and stepped in
+lockstep with the player. The echo publishes as its timeline, so the player's
+ghosts, wall screens and automap marines show their own past selves, aligned
+on game time: switch back to an earlier timeline and the marines of the later
+ones run beside you, as they played. An echo that reaches the end of its
+recording is checked against the waiting timeline (same game-state hash, bot
+excluded); a mismatch is logged.
+
+**Recording.** `-mvplayrec FILE` writes the session as text: the actions
+(`split`, `switch`, `collapse`, `end`, each at its play tic) and every
+timeline's commands. `-mvplayback FILE` replays it, headless or drawn
+(`-mvrecord`), and reproduces it exactly: same states, same echoes, same
+collapse. `-mvplaybot` lets the bot play instead (it splits at doorways, plays
+a stint in each timeline, and collapses at `-mvplaycollapse P`).
+
+Measured on MAP01, skill 3. The bot as player (`-mvplaycap 4 -mvplaystint 700
+-mvplaycollapse 6000`): 6,931 tics of play, 4 timelines, 3 splits, 8 switches,
+one collapse (61 reads; 4 monsters killed by it; 25 rooms and 298 automap lines
+inherited), then the exit. 10 echoes checked at their end, 0 mismatches. Its
+replay is identical, row for row. A player at the keyboard (scripted, through a
+virtual X display: walk, split twice, switch twice through the treemap,
+collapse, quit): 995 tics, replay identical (1,927 rows).
+
+```sh
+# you play (a window; Linux)
+build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 \
+    -nosound -nomusic -multiverse -mvmode tree -mvmax 32 -mvrun 40000 \
+    -mvplay -mvdemo -mvplayrec mine.mvp -mvout mine -window
+# replay it as a video
+SDL_VIDEODRIVER=dummy build/src/chocolate-doom ... -mvplay -mvplayback mine.mvp -mvrecord mine.mp4
+# the bot plays
+... -mvplay -mvplaybot -mvplaycap 4 -mvplaystint 700 -mvplaycollapse 6000 -mvplayrec bot.mvp
+```
+
+Keys while playing: Doom's own (your config), plus F split, Q timelines, C C
+collapse, Tab automap, Esc end. A session lasts at most 40,000 tics per
+timeline (about 19 minutes each) and 64 timelines.
+
 ## Viewer
 
 `viewer/index.html` replays recorded runs. The left panel is the automap, with one dot per living timeline. The right panel is the timeline graph, with forks, merges, and amber once a timeline has fought. The two are linked: point at a lane or a dot to light up the same timeline in both. `tools/export_run.py MAP.wad RUN NAME > viewer/runs/NAME.json` exports a run. Serve the folder (`python3 -m http.server`) rather than opening the file directly, since the page fetches its runs.
@@ -607,9 +666,9 @@ Doom 2 IWAD works.
 
 - `src/doom/mv.c`: the multiverse mode (trunk, fork, per-tic records, collapse readout)
 - `src/doom/d_main.c`: three lines that enter it after `G_InitNew`
-- `src/doom/mv_tree.c`: the waypoint bot, the exact equivalence, the lockstep fork/merge/collapse runner
+- `src/doom/mv_tree.c`: the waypoint bot, the exact equivalence, the lockstep fork/merge/collapse runner, play mode (`-mvplay`: timelines, snapshots, echoes, the session file)
 - `src/doom/mv_trace.c`: the kernel-level tracer (`-mvtrace`)
-- `src/doom/mv_demo.c`: watching from inside (`-mvdemo`, `-mvrecord`): frames in shared memory, screens, automap marines, the director
+- `src/doom/mv_demo.c`: watching from inside (`-mvdemo`, `-mvrecord`): frames in shared memory, screens, automap marines, the director; in play mode, the player's keys and the treemap switcher
 - `src/doom/am_map.c`, `src/doom/r_segs.c`: the two hooks it needs (marines on the automap, screens on walls)
 - `tools/screens.py`: chooses the walls for the screens from a recorded run
 - `tools/demostats.py`: how a player moves, from a demo or a bot input log (`MV_CMDLOG=PREFIX`)

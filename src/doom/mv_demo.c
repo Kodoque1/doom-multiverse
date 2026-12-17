@@ -60,6 +60,8 @@
 #include "mv_nav.h"
 #include "mv_trace.h"
 #include "mv_demo.h"
+#include "g_game.h"
+#include "m_controls.h"
 
 #define FW SCREENWIDTH
 #define FH SCREENHEIGHT
@@ -90,6 +92,11 @@ typedef struct
 } mvd_t;
 
 static mvd_t  *D;
+static int     play_active = -1;
+// play mode with a human at the keyboard (-mvplay -mvdemo, no -mvplaybot/-mvplayback)
+static int     human, sw_open, sw_sel = -1, req_split, req_switch = -1, req_collapse, req_quit, c_armed = -1000;
+static const int *sw_live;
+static int     sw_n, cur_tic;
 static int     on, window, watched, manual_map = -1, manual_watch, collapse_at = -1, stop;
 static FILE   *rec;
 static pixel_t comp[FW * FH];
@@ -906,8 +913,26 @@ static int next_live(int from, int dir, const int *live, int nslots)
 #define SCOUTS 3
 static int shot_start, watching_screen, screen_until, scout[SCOUTS], nscout;
 
+void MVD_Play(int active)
+{
+    play_active = active;
+    if (on && active >= 0)
+        watched = active;
+}
+
+void MVD_Show(int slot, int shown)
+{
+    if (on && slot >= 0 && slot < MVD_SLOTS_MAX && (D->status[slot] == ST_LIVE || D->status[slot] == ST_NONE))
+        D->status[slot] = shown ? ST_LIVE : ST_NONE;
+}
+
 static void direct(int tic, const int *live, int nslots)
 {
+    if (play_active >= 0)
+    {
+        watched = play_active;      // play mode: the player chose
+        return;
+    }
     // screens: hold a shot from 1,200 pixels on view, cut for 2,500; ghosts are
     // smaller: 300 and 600
     int s, i, from = watched, best = -1, bestc = nscr ? 2500 : 600, hold = nscr ? 1200 : 300;
@@ -986,10 +1011,150 @@ static int auto_map(int tic)
     return tic % 1050 >= 280 && tic % 1050 < 385;
 }
 
+
+static int sw_tile(int s);
+
+// the switcher's arrows move across the treemap: to the nearest tile that way
+static int sw_step(int from, int dx, int dy)
+{
+    int s, best = from;
+    float bd = 1e30f, cx, cy;
+    if (!sw_tile(from))
+    {
+        for (s = 0; s < D->n; s++)
+            if (sw_tile(s))
+                return s;
+        return from;
+    }
+    cx = (tile[from].x0 + tile[from].x1) / 2; cy = (tile[from].y0 + tile[from].y1) / 2;
+    for (s = 0; s < D->n; s++)
+        if (s != from && sw_tile(s))
+        {
+            float x = (tile[s].x0 + tile[s].x1) / 2 - cx, y = (tile[s].y0 + tile[s].y1) / 2 - cy;
+            float along = x * dx + y * dy, across = dx ? fabsf(y) : fabsf(x);
+            if (along > 1 && along + 2 * across < bd)
+            {
+                bd = along + 2 * across;
+                best = s;
+            }
+        }
+    return best;
+}
+
+// play mode: the player's own keys, and the game's (to the coordinator's copy of
+// Doom's input code, which builds the command the active timeline will play)
+static void play_keys(const int *live, int nslots)
+{
+    event_t *ev;
+
+    I_StartTic();
+    while ((ev = D_PopEvent()) != NULL)
+    {
+        int k = ev->data1;
+        if (ev->type == ev_quit)
+            req_quit = 1;           // this tic is played, then the session ends (as its replay will)
+        if (ev->type == ev_keydown && sw_open)
+        {
+            // the treemap of timelines: arrows choose, Enter (or Q) goes there, Esc closes
+            if (k == KEY_RIGHTARROW || k == KEY_LEFTARROW || k == KEY_UPARROW || k == KEY_DOWNARROW)
+                sw_sel = sw_step(sw_sel, k == KEY_RIGHTARROW ? 1 : k == KEY_LEFTARROW ? -1 : 0,
+                                 k == KEY_DOWNARROW ? 1 : k == KEY_UPARROW ? -1 : 0);
+            else if (k == KEY_ENTER || k == 'q')
+            {
+                if (sw_sel != play_active)
+                    req_switch = sw_sel;
+                sw_open = 0;
+            }
+            else if (k == KEY_ESCAPE && D->status[play_active] == ST_LIVE)
+                sw_open = 0;
+            continue;
+        }
+        if (ev->type == ev_keydown)
+        {
+            if (k == KEY_ESCAPE)
+            {
+                req_quit = 1;
+                continue;
+            }
+            if (k == 'f')
+            {
+                req_split = 1;
+                continue;
+            }
+            if (k == 'q')
+            {
+                sw_open = 1;
+                sw_sel = play_active;
+                continue;
+            }
+            if (k == 'c')
+            {
+                if (cur_tic - c_armed < 70)
+                {
+                    req_collapse = 1;
+                    c_armed = -1000;
+                }
+                else
+                {
+                    c_armed = cur_tic;
+                    say(cur_tic, "PRESS C AGAIN: EVERY TIMELINE INTO THIS ONE", 0, 0);
+                }
+                continue;
+            }
+            if (k == KEY_TAB)
+            {
+                manual_map = manual_map < 0 ? 1 : !manual_map;
+                continue;
+            }
+            if (k == key_pause)
+                continue;           // a pause would be a command: none here
+        }
+        if (ev->type == ev_keyup && (k == 'f' || k == 'q' || k == 'c' || k == KEY_TAB))
+            continue;
+        G_Responder(ev);
+    }
+}
+
+int MVD_Human(void)
+{
+    return on && window;
+}
+
+// play mode: this tic's command for the active timeline, and what the player asks
+void MVD_Input(ticcmd_t *cmd, int *split, int *switch_to, int *collapse, int *quit)
+{
+    human = 1;
+    G_BuildTiccmd(cmd, 0);
+    cmd->consistancy = 0;
+    *split = req_split;
+    *switch_to = req_switch;
+    *collapse = req_collapse;
+    *quit = req_quit;
+    req_split = req_collapse = 0;
+    req_switch = -1;
+}
+
+// the active timeline died or left: the treemap opens, to go on in another
+void MVD_PickNext(void)
+{
+    if (on && window && !sw_open)
+    {
+        sw_open = 1;
+        sw_sel = sw_step(play_active, 1, 0);
+    }
+}
+
 static void keys(const int *live, int nslots)
 {
     event_t *ev;
 
+    if (human)
+    {
+        sw_live = live;
+        sw_n = nslots;
+        play_keys(live, nslots);
+        return;
+    }
     I_StartTic();
     while ((ev = D_PopEvent()) != NULL)
     {
@@ -1084,6 +1249,7 @@ int MVD_BeforeTic(int tic, const int *live, int nslots)
 
     if (!on)
         return 1;
+    cur_tic = tic;
     if (window)
         keys(live, nslots);
     if (stop)
@@ -1195,7 +1361,7 @@ static void lay_out(int tic)
 {
     static float tgt[MVD_SLOTS_MAX];
     int s, f = watched, n = D->n < MVD_SLOTS_MAX ? D->n : MVD_SLOTS_MAX;
-    int reveal = fold_tic >= 0 && tic >= fold_tic - 70 && tic < fold_tic;
+    int reveal = (fold_tic >= 0 && tic >= fold_tic - 70 && tic < fold_tic) || sw_open;
     int hold = tic < fork_until && fork_a >= 0 && fork_b >= 0 && tile[fork_a].on && tile[fork_b].on;
     float others = 0, total = 0;
 
@@ -1351,6 +1517,57 @@ static void compose(int tic)
             draw_tile(s, tic);
 }
 
+static int sw_tile(int s)
+{
+    return s >= 0 && s < MVD_SLOTS_MAX && s < D->n && tile[s].on && tile[s].w >= 0.02f
+        && (sw_live == NULL || s >= sw_n || sw_live[s]);
+}
+
+// play mode: the treemap of timelines, in the live window (every tile the same
+// size: the tree, evenly); each tile shows its timeline: its echo, live, or the
+// frame it stopped on; its colour around it, white around the one chosen
+static void draw_switcher(int tic)
+{
+    int s, x, y;
+    colours();
+    lay_out(tic);
+    memset(comp, 0, sizeof(comp));
+    for (s = 0; s < MVD_SLOTS_MAX && s < D->n; s++)
+    {
+        tile_t *t = &tile[s];
+        const uint8_t *f;
+        int x0, x1, y0, y1, b, c;
+        if (!sw_tile(s))
+            continue;
+        x0 = (int) (t->x0 * FW / OW) + 4; x1 = (int) (t->x1 * FW / OW) - 4;
+        y0 = (int) (t->y0 * FH / OH) + 4; y1 = (int) (t->y1 * FH / OH) - 4;
+        if (x1 - x0 < 4 || y1 - y0 < 4)
+            continue;
+        f = frame_of(s);
+        for (y = y0; y < y1; y++)
+            for (x = x0; x < x1; x++)
+            {
+                uint8_t v = f ? f[((y - y0) * FH / (y1 - y0)) * FW + (x - x0) * FW / (x1 - x0)] : 0;
+                if (D->status[s] != ST_LIVE)
+                    v = colormaps[16 * 256 + v];        // dead, out, or not born yet here: dim
+                comp[y * FW + x] = v;
+            }
+        b = s == sw_sel ? 4 : 2;
+        c = s == sw_sel ? 4 : col_ix[COLOR_OF(s)];     // 4: white in Doom's palette
+        for (y = y0 - b; y < y1 + b; y++)
+            for (x = x0 - b; x < x1 + b; x++)
+                if ((y < y0 || y >= y1 || x < x0 || x >= x1) && x >= 0 && x < FW && y >= 0 && y < FH)
+                    comp[y * FW + x] = c;
+        {
+            char num[8];
+            M_snprintf(num, sizeof(num), "%d", s);
+            V_UseBuffer(comp);
+            text(x0 + 3, y0 < 12 ? y0 + 12 : y0 + 3, num);
+            V_RestoreBuffer();
+        }
+    }
+}
+
 static int last_tic = -1, last_nslots, last_n, epilogue;
 
 void MVD_AfterTic(int tic, const int *live, int nslots)
@@ -1447,8 +1664,10 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
         // the live window: the watched world, as Doom shows it
         if (f)
             memcpy(comp, f, sizeof(comp));
+        if (sw_open)
+            draw_switcher(tic);
         V_UseBuffer(comp);
-        text(2, 2, line);
+        text(2, 2, sw_open ? "TIMELINES: ARROWS, ENTER" : line);
         if (tic >= note_from && tic < note_until)
             text(2, 12, note);
         V_RestoreBuffer();
@@ -1465,6 +1684,7 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
 
 void MVD_End(void)
 {
+    (void) 0;
     // the run is over, the picture is not: three more seconds, every world
     // frozen, for what was still moving (a collapse's crush, a last exit)
     if (rec && last_tic >= 0)
