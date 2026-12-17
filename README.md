@@ -3,12 +3,14 @@
 Doom universes that `fork(2)` when the player hesitates, run side by side, merge
 back when they become the same world, and collapse into one.
 
-**[Watch the 29-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. At a
-fork the picture splits down the middle and each half completes its own world;
+**[Watch the 33-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. The
+picture is the fork tree: at a fork, that world's tile splits down the middle and
+each half completes its own world; the watched world fills most of the screen,
+and the further a world is in the tree, the smaller its tile;
 the other timeline walks through this one as a ghost, cyan and shimmering, with
-the monsters that are alive there and dead here; at tic 4000 the 24 worlds, side
-by side, fold into one.
-**[And the 32-second one](media/folding.mp4)**: the multiverse that folds again
+the monsters that are alive there and dead here; at tic 3400 the 15 worlds, side
+by side, are crushed into the one that saw the most, which finishes the level alone.
+**[And the 30-second one](media/folding.mp4)**: the multiverse that folds again
 and again: three worlds explore, fold into the one that saw the most, which
 forks again.
 
@@ -48,8 +50,8 @@ This is [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with 
 |---|---|
 | timelines | 35 (34 forks); every one finished the level, none died |
 | first exit | tic 3569; folding at 3 worlds, tic 3193; tic 4505 for one marine that never forks |
-| collapse | 24 worlds into one: 438 memory reads, 9 ms |
-| memory | 24 worlds in 23.5 MB; as 24 copies, 389 MB. A world costs ~82 pages of its own |
+| collapse | 15 worlds into one: 267 memory reads, 13 ms |
+| memory | 15 worlds in 20.6 MB; as 15 copies, 243 MB. A world costs ~80 pages of its own |
 | moves like | the players in Freedoom's own demos: its view reverses 0.97 times a second, theirs 0.18 to 0.88 (the old bot: 1.51) |
 
 Runs are deterministic: the same command gives byte-identical logs, whether or
@@ -73,7 +75,7 @@ pip install numpy          # for the tools; zdbsp must be installed too
 
 python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
 build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
-    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvnoscreens -mvdemo
+    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 3400 -mvnoscreens -mvdemo
 ```
 
 Keys: Tab automap, left/right another timeline, A back to the automatic

@@ -29,7 +29,7 @@ def main():
     segs = []
 
     first_fork = min(int(e["tic"]) for e in events if e["event"] == "fork")
-    segs.append((0, 105))
+    # open on the first fork: one world for two seconds, then the seam
     segs.append((max(0, first_fork - 70), first_fork + 126))
     maps = [r[0] for r in rows if r[3] and r[0] > first_fork]
     if maps:

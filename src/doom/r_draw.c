@@ -334,6 +334,8 @@ void R_DrawFuzzColumn (void)
 // instead of darkened: a spectre's darkening vanishes on dark, busy walls, and
 // white on Doom's greys.
 static byte *ghostmap;
+byte *r_ghostmaps[16];      // per world colour, set by the multiverse demo
+byte *dc_ghostmap;          // the table for the ghost being drawn (NULL: pale cyan)
 
 void R_DrawGhostFuzzColumn (void)
 {
@@ -374,7 +376,7 @@ void R_DrawGhostFuzzColumn (void)
     dest = ylookup[dc_yl] + columnofs[dc_x];
     do
     {
-	*dest = ghostmap[dest[fuzzoffset[fuzzpos]]];
+	*dest = (dc_ghostmap ? dc_ghostmap : ghostmap)[dest[fuzzoffset[fuzzpos]]];
 	if (++fuzzpos == FUZZTABLE)
 	    fuzzpos = 0;
 	dest += SCREENWIDTH;

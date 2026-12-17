@@ -95,27 +95,60 @@ static byte   *playpal;
 static char    note[80];
 static int     note_from, note_until, shown_twin = -1;
 
-// The picture is made of panels, one per world shown. Normally one, filling
-// the frame. At a fork of the watched world it is cut down the middle: both
-// halves are still the same picture (the new world is a copy), then each slides
-// outward and zooms out until it shows its own world whole, at half width. A few
-// seconds later the kept one widens back to the full frame and the other slides
-// off its edge. Before a collapse it opens into every living world (up to
-// eight); at the collapse the others are squeezed out and the survivor widens
-// back. A panel is a rectangle of the picture and, inside it, where the world's
-// view sits and how big: every one of these eases toward where it is going.
+// The recording's picture is the fork tree, as a treemap. Every world on view
+// has a tile; each fork's rectangle splits between its two branches, along its
+// longer side, in proportion to their weights. A world's weight is 2^-d, d its
+// distance from the watched world (the focus) in the tree, and the focus weighs
+// four times all the others together: it takes 80% and the rest of the tree
+// stays around it. Weights ease, so every change of focus is a smooth travel.
+// One gesture per world operation: a fork opens a seam inside the forking tile
+// (the halves are one picture, then diverge); a merge slides the merged tile
+// onto its twin and dissolves it; a collapse crushes the others into the
+// survivor; a death shows static, an exit a frozen frame, then the tile shrinks
+// and its sibling takes the room. Camera operations never open a seam: before a
+// collapse the weights flatten (the whole tree, evenly), and the focus moving is
+// the weights moving. A small tile shows less of its world: the whole view,
+// then the middle of it, then only the marine's face. The live window does none
+// of this: it shows the watched world.
 #define OW       1280               // the picture is made at the recording's size
 #define OH       960
-#define MAXCELL  8
-enum { X0, X1, Y0, Y1, CX, CY, SC, NP };   // edges, the view's centre, its zoom
+#define MAXNODE  (2 * MVD_SLOTS_MAX)
+enum { CX, CY, KK, NP };            // the frame point at the tile's centre; output pixels per frame pixel
+enum { T_LIVE, T_DEAD, T_EXIT, T_MERGED, T_CRUSHED };
+static const uint8_t *frame_of(int slot);
+static uint8_t still[MVD_SLOTS_MAX][FW * FH];   // a folded world's last picture
+static uint8_t has_still[MVD_SLOTS_MAX];
+
 typedef struct
 {
-    int   slot, shown, into, fresh;  // into: the panel it is squeezed out by (-1: the watched one)
-    float p[NP], v[NP], t[NP];       // now, speed, target
-} cell_t;
-static cell_t cell[MAXCELL];
-static int    ncell, fork_until, fold_tic = -1, fold_done = -1, fold_n, last_watched = -1;
+    int   slot, a, b, up;           // a leaf: its world, else -1; children; parent
+} fnode_t;
+typedef struct
+{
+    int   on, how, since, into;     // on the tree; how it ended (T_*), when; merged into
+    float x0, x1, y0, y1;           // its rectangle (from the layout, or, merged, its own)
+    float w, wv;                    // eased weight
+    float p[NP], v[NP];             // its view, anchored to the tile
+    float sq[4];                    // crushed: the frame window it is squashed from
+} tile_t;
+static fnode_t tn[MAXNODE];
+static int    nnode, root = -1, leaf_of[MVD_SLOTS_MAX];
+static tile_t tile[MVD_SLOTS_MAX];
+static int    fork_until, fork_a = -1, fork_b = -1, fold_tic = -1, fold_done = -1, fold_n, flash_until;
 static uint8_t out[OW * OH], outpal[OW * OH], ovl[FW * FH];   // the picture, and each pixel's palette
+
+// Each world's colour, everywhere it appears: its tile's border, its ghost in
+// other worlds, its arrow on the automap, its name in the caption.
+#define NCOL 10
+static const uint8_t col_rgb[NCOL][3] = {
+    {80, 200, 255}, {255, 150, 40}, {110, 240, 110}, {255, 90, 210}, {250, 235, 80},
+    {150, 140, 255}, {255, 80, 80}, {80, 250, 210}, {225, 170, 255}, {200, 250, 70}};
+static uint8_t col_ix[NCOL];        // nearest palette entries
+static int     col_ready;
+#define COLOR_OF(s) ((s) % NCOL)
+static int  new_node(int slot);
+static void colours(void);
+static int  busy(int tic);
 static FILE   *dirlog;
 extern pixel_t *ylookup[];               // r_draw.c
 extern int      columnofs[];
@@ -195,6 +228,15 @@ int MVD_Init(int slots)
     }
     D->status[0] = ST_LIVE;
     D->n = 1;
+    nnode = 0;
+    root = new_node(0);
+    tile[0].on = 1;
+    tile[0].w = 1;
+    tile[0].x1 = OW;
+    tile[0].y1 = OH;
+    tile[0].p[KK] = (float) OW / FW;
+    tile[0].p[CX] = FW / 2;
+    tile[0].p[CY] = FH / 2;
     singletics = true;          // the renderer must not poll for input or network tics
     load_screens();
     if ((p = M_CheckParmWithArgs("-mvdirlog", 1)))
@@ -267,16 +309,15 @@ static void am_extras(void)
 {
     int s, me = me_now;
 
+    // every world in its colour; its twin and itself a size larger
+    colours();
     for (s = 0; s < D->n; s++)
         if (s != me && D->status[s] == ST_DEAD)
-            AM_DrawCross(D->x[s], D->y[s], 200, 2);
+            AM_DrawCross(D->x[s], D->y[s], col_ix[COLOR_OF(s)], 2);
     for (s = 0; s < D->n; s++)
-        if (s != me && s != D->twin[me] && D->status[s] == ST_LIVE)
-            AM_DrawArrow(D->x[s], D->y[s], D->ang[s], 88, 7);
-    s = D->twin[me];
-    if (s >= 0 && D->status[s] == ST_LIVE)
-        AM_DrawArrow(D->x[s], D->y[s], D->ang[s], 112, 9);
-    AM_DrawArrow(D->x[me], D->y[me], D->ang[me], 209, 9);
+        if (s != me && D->status[s] == ST_LIVE)
+            AM_DrawArrow(D->x[s], D->y[s], D->ang[s], col_ix[COLOR_OF(s)], s == D->twin[me] ? 9 : 7);
+    AM_DrawArrow(D->x[me], D->y[me], D->ang[me], col_ix[COLOR_OF(me)], 10);
 }
 
 // The palette the status bar would pick: red when hurt, gold on a pickup.
@@ -422,6 +463,36 @@ static void publish(int me, int tic)
 // marine, a monster alive there and dead here, or elsewhere - is projected as
 // a sprite drawn in fuzz, Doom's spectre shimmer. Right after a fork the two
 // worlds are identical: no ghosts; they appear as the worlds drift apart.
+// a ghost's shimmer, tinted towards its world's colour (one table per colour)
+static void ghost_maps(void)
+{
+    static int done;
+    int c, i, j;
+
+    if (done)
+        return;
+    for (c = 0; c < NCOL && c < 16; c++)
+    {
+        byte *m = Z_Malloc(256, PU_STATIC, NULL);
+        for (i = 0; i < 256; i++)
+        {
+            int r = (playpal[3 * i] * 40 + col_rgb[c][0] * 60) / 100;
+            int g = (playpal[3 * i + 1] * 40 + col_rgb[c][1] * 60) / 100;
+            int bl = (playpal[3 * i + 2] * 40 + col_rgb[c][2] * 60) / 100;
+            int best = 0, bd = 1 << 30;
+            for (j = 0; j < 256; j++)
+            {
+                int dr = playpal[3 * j] - r, dg = playpal[3 * j + 1] - g, db = playpal[3 * j + 2] - bl;
+                int d = dr * dr + dg * dg + db * db;
+                if (d < bd) { bd = d; best = j; }
+            }
+            m[i] = best;
+        }
+        r_ghostmaps[c] = m;
+    }
+    done = 1;
+}
+
 void MVD_AddGhosts(void)
 {
     int t, b, i, j, me = me_now, nm, nt;
@@ -429,6 +500,7 @@ void MVD_AddGhosts(void)
 
     if (!on || !D || ghost_tic < 1 || me < 0)
         return;
+    ghost_maps();
     t = ghost_source(me);
     D->ghost_of[me] = t;
     b = (ghost_tic - 1) & 1;
@@ -462,7 +534,7 @@ void MVD_AddGhosts(void)
         fake.flags = MF_SHADOW;
         R_ProjectSprite(&fake);
         if (vissprite_p != before)
-            vissprite_p[-1].ghost = 1;
+            vissprite_p[-1].ghost = 1 + COLOR_OF(t);        // in its own world's colour
     }
 }
 
@@ -503,57 +575,145 @@ static void say(int tic, const char *fmt, int a, int b)
     note_until = tic + 105;
 }
 
-static int cell_of(int slot)
+static int new_node(int slot)
 {
-    int i;
-    for (i = 0; i < ncell; i++)
-        if (cell[i].slot == slot)
-            return i;
-    return -1;
+    fnode_t *n = &tn[nnode];
+    n->slot = slot;
+    n->a = n->b = n->up = -1;
+    if (slot >= 0)
+        leaf_of[slot] = nnode;
+    return nnode++;
 }
 
-// show this world, in slot order; a new cell starts as a bud, born where it belongs
-static int cell_show(int slot)
+// a world forks: its leaf becomes a fork, with it and its copy beneath
+static void tree_fork(int p, int c)
+{
+    int n, a, b;
+
+    if (root < 0 || p >= MVD_SLOTS_MAX || !tile[p].on || nnode + 2 > MAXNODE)
+        return;
+    n = leaf_of[p];
+    a = new_node(p);
+    b = new_node(c);
+    tn[n].slot = -1;
+    tn[n].a = a;
+    tn[n].b = b;
+    tn[a].up = tn[b].up = n;
+    has_still[c] = 0;
+    memset(&tile[c], 0, sizeof(tile[c]));
+    tile[c] = tile[p];              // the very same picture, on the same spot
+    tile[c].w = tile[p].w = tile[p].w / 2;
+    tile[c].wv = tile[p].wv = 0;
+    {
+        // the tile splits in two halves along its longer side; each half keeps
+        // showing the part of the picture it covers
+        tile_t *t = &tile[p];
+        float w = t->x1 - t->x0, h = t->y1 - t->y0, k = t->p[KK] > 0 ? t->p[KK] : 1;
+        if (w >= h * OW / OH)
+        {
+            tile[p].p[CX] -= w / 4 / k;
+            tile[c].p[CX] += w / 4 / k;
+        }
+        else
+        {
+            tile[p].p[CY] -= h / 4 / (1.2f * k);
+            tile[c].p[CY] += h / 4 / (1.2f * k);
+        }
+    }
+}
+
+// a leaf leaves the tree: its sibling takes the fork's place
+static void tree_remove(int s)
+{
+    int l = leaf_of[s], up = tn[l].up, sib, g;
+
+    tile[s].on = 0;
+    if (up < 0)
+    {
+        root = -1;
+        return;
+    }
+    sib = tn[up].a == l ? tn[up].b : tn[up].a;
+    g = tn[up].up;
+    tn[sib].up = g;
+    if (g < 0)
+        root = sib;
+    else if (tn[g].a == up)
+        tn[g].a = sib;
+    else
+        tn[g].b = sib;
+}
+
+static int depth_of(int n)
+{
+    int d = 0;
+    for (; tn[n].up >= 0; n = tn[n].up)
+        d++;
+    return d;
+}
+
+// distance between two leaves in the tree
+static int tree_dist(int a, int b)
+{
+    int da = depth_of(a), db = depth_of(b), d = 0;
+    while (da > db) { a = tn[a].up; da--; d++; }
+    while (db > da) { b = tn[b].up; db--; d++; }
+    while (a != b) { a = tn[a].up; b = tn[b].up; d += 2; }
+    return d;
+}
+
+static float sum_w(int n)
+{
+    if (tn[n].slot >= 0)
+        return tile[tn[n].slot].w;
+    return sum_w(tn[n].a) + sum_w(tn[n].b);
+}
+
+// rectangles from weights: split along the longer side
+static void place(int n, float x0, float x1, float y0, float y1)
+{
+    if (tn[n].slot >= 0)
+    {
+        tile_t *t = &tile[tn[n].slot];
+        t->x0 = x0; t->x1 = x1; t->y0 = y0; t->y1 = y1;
+        return;
+    }
+    {
+        float wa = sum_w(tn[n].a), wb = sum_w(tn[n].b), f = wa + wb > 0 ? wa / (wa + wb) : 0.5f;
+        if (x1 - x0 >= (y1 - y0) * OW / OH)
+        {
+            float xm = x0 + (x1 - x0) * f;
+            place(tn[n].a, x0, xm, y0, y1);
+            place(tn[n].b, xm, x1, y0, y1);
+        }
+        else
+        {
+            float ym = y0 + (y1 - y0) * f;
+            place(tn[n].a, x0, x1, y0, ym);
+            place(tn[n].b, x0, x1, ym, y1);
+        }
+    }
+}
+
+static int     ntiles;              // tiles on view, for the director's log
+
+static void colours(void)
 {
     int i, j;
-
-    if ((i = cell_of(slot)) >= 0)
+    if (col_ready)
+        return;
+    for (i = 0; i < NCOL; i++)
     {
-        cell[i].shown = 1;
-        cell[i].into = -1;
-        return i;
+        int best = 0, bd = 1 << 30;
+        for (j = 0; j < 256; j++)
+        {
+            int dr = playpal[3 * j] - col_rgb[i][0], dg = playpal[3 * j + 1] - col_rgb[i][1];
+            int db = playpal[3 * j + 2] - col_rgb[i][2], d = dr * dr + dg * dg + db * db;
+            if (d < bd) { bd = d; best = j; }
+        }
+        col_ix[i] = best;
     }
-    if (ncell == MAXCELL)
-    {
-        // full: it takes over the last cell that is not the watched world
-        for (i = ncell - 1; i > 0 && cell[i].slot == watched; i--)
-            ;
-        cell[i].slot = slot;
-        cell[i].shown = 1;
-        cell[i].into = -1;
-        return i;
-    }
-    for (i = 0; i < ncell && cell[i].slot < slot; i++)
-        ;
-    for (j = ncell; j > i; j--)
-        cell[j] = cell[j - 1];
-    memset(&cell[i], 0, sizeof(cell[i]));
-    cell[i].slot = slot;
-    cell[i].shown = 1;
-    cell[i].into = -1;
-    cell[i].fresh = 1;              // opens from nothing where it belongs
-    ncell++;
-    return i;
-}
-
-static void cell_hide(int slot, int into)
-{
-    int i = cell_of(slot);
-    if (i >= 0)
-    {
-        cell[i].shown = 0;
-        cell[i].into = into;
-    }
+    col_ready = 1;
 }
 
 void MVD_FoldAt(int tic)
@@ -584,40 +744,39 @@ void MVD_Event(int tic, int kind, int slot, int other)
                 D->twin[slot] = other;
             if (other + 1 > D->n)
                 D->n = other + 1;
+            tree_fork(slot, other);     // a seam opens inside its tile
             if (slot == watched || D->twin[watched] == other)
             {
                 say(tic, "FORK: TIMELINE %d WENT THE OTHER WAY", other, 0);
-                if (slot == watched && !(fold_tic >= 0 && tic >= fold_tic - 70) && cell_of(slot) >= 0)
+                if (slot == watched && !(fold_tic >= 0 && tic >= fold_tic - 70))
                 {
-                    // cut down the middle: the new world takes the right half
-                    // of the very same picture (it is a copy), then each half
-                    // slides out and completes its own view
-                    cell_t m = cell[cell_of(slot)];
-                    float mid = (m.p[X0] + m.p[X1]) / 2;
-                    int a, b;
-                    cell_show(other);
-                    a = cell_of(slot);
-                    b = cell_of(other);
-                    cell[a] = m;
-                    cell[b] = m;
-                    cell[b].slot = other;
-                    cell[a].p[X1] = cell[b].p[X0] = mid;
-                    fork_until = tic + 140;
+                    fork_until = tic + 105;     // both halves held, three seconds
+                    fork_a = slot;
+                    fork_b = other;
                 }
             }
             break;
         case MVD_DEATH:
             D->status[slot] = ST_DEAD;
+            if (slot < MVD_SLOTS_MAX) { tile[slot].how = T_DEAD; tile[slot].since = tic; }
             if (slot == watched) say(tic, "TIMELINE %d DIED", slot, 0);
             else if (slot == D->twin[watched]) say(tic, "TIMELINE %d DIED", slot, 0);
             break;
         case MVD_EXIT:
             D->status[slot] = ST_EXIT;
+            if (slot < MVD_SLOTS_MAX) { tile[slot].how = T_EXIT; tile[slot].since = tic; }
             if (slot == watched || slot == D->twin[watched]) say(tic, "TIMELINE %d LEFT THE LEVEL", slot, 0);
             break;
         case MVD_MERGE:
             D->status[slot] = ST_MERGED;
-            cell_hide(slot, other);     // the same picture as its twin: they fuse
+            if (slot < MVD_SLOTS_MAX && tile[slot].on && root != leaf_of[slot])
+            {
+                // the same world as its twin: it slides onto it and dissolves
+                tile[slot].how = T_MERGED;
+                tile[slot].since = tic;
+                tile[slot].into = other;
+                tree_remove(slot);
+            }
             if (slot == watched || slot == D->twin[watched]) say(tic, "TIMELINE %d MERGED INTO %d", slot, other);
             break;
         case MVD_COLLAPSE:              // slot collapsed into `other`
@@ -626,8 +785,24 @@ void MVD_Event(int tic, int kind, int slot, int other)
                 fold_n = 1;
             fold_n++;
             fold_done = tic;
-            cell_hide(slot, other);     // frozen on its last frame, it fuses into the survivor
-            cell_show(other);
+            if (slot < MVD_SLOTS_MAX && tile[slot].on)
+            {
+                // crushed into the survivor: squashed from the view it showed
+                tile_t *t = &tile[slot];
+                const uint8_t *f = frame_of(slot);
+                if (f)
+                {
+                    memcpy(still[slot], f, sizeof(still[slot]));
+                    has_still[slot] = 1;
+                }
+                t->how = T_CRUSHED;
+                t->since = tic;
+                t->sq[0] = t->p[CX] - (t->x1 - t->x0) / 2 / t->p[KK];
+                t->sq[1] = t->p[CX] + (t->x1 - t->x0) / 2 / t->p[KK];
+                t->sq[2] = t->p[CY] - (t->y1 - t->y0) / 2 / (1.2f * t->p[KK]);
+                t->sq[3] = t->p[CY] + (t->y1 - t->y0) / 2 / (1.2f * t->p[KK]);
+            }
+            flash_until = tic + 18;
             if (slot == watched)
                 watched = other;
             break;
@@ -715,14 +890,13 @@ static void direct(int tic, const int *live, int nslots)
     int s, i, from = watched, best = -1, bestc = nscr ? 2500 : 600, hold = nscr ? 1200 : 300;
 
     if (watched < nslots && live[watched]
-        && (tic < fork_until || ncell > 1 || (fold_tic >= 0 && tic >= fold_tic - 70) || tic < fold_done + 175
-            || D->doubt[watched]))
+        && (busy(tic) || (fold_tic >= 0 && tic >= fold_tic - 70) || tic < fold_done + 175 || D->doubt[watched]))
     {
         nscout = 0;
         shot_start = tic;
         watching_screen = 0;
         screen_until = 0;
-        return;                 // the cells tell the story now: no cuts
+        return;                 // the tree tells the story now: no cuts
     }
     if (watched < nslots && live[watched])
     {
@@ -784,7 +958,7 @@ static int auto_map(int tic)
     // after a collapse, the survivor's map, with the rooms it now remembers
     if (fold_done >= 0 && tic >= fold_done + 35 && tic < fold_done + 175)
         return 1;
-    if ((fold_tic >= 0 && tic >= fold_tic - 70) || tic < fork_until || ncell > 1 || D->doubt[watched])
+    if (busy(tic) || D->doubt[watched])
         return 0;
     return tic % 1050 >= 280 && tic % 1050 < 385;
 }
@@ -830,40 +1004,12 @@ int MVD_BeforeTic(int tic, const int *live, int nslots)
         D->want[s] = 0;
     map = manual_map >= 0 ? manual_map : auto_map(tic) && !watching_screen;
 
-    // the cells: before a collapse, every living world (up to eight); after a
-    // fork, until fork_until, the two; otherwise only the one watched
-    if (fold_tic >= 0 && tic >= fold_tic - 70 && tic < fold_tic)
-    {
-        cell_show(watched);
-        for (s = 0; s < nslots && ncell < MAXCELL; s++)
-            if (live[s] && s != watched)
-                cell_show(s);
-    }
-    else
-        for (s = 0; s < ncell; s++)
-            if (cell[s].slot != watched && cell[s].shown && (tic >= fork_until || !live[cell[s].slot]))
-            {
-                cell[s].shown = 0;
-                cell[s].into = -1;
-            }
-    // a plain cut (the director, a key, a death): no animation
-    if (watched != last_watched && ncell == 1 && cell[0].slot == last_watched && cell[0].p[SC] > 0.999f)
-        cell[0].slot = watched;
-    last_watched = watched;
-    if (ncell == 0)
-    {
-        cell_show(watched);
-        cell[0].fresh = 0;
-        cell[0].p[X1] = OW;
-        cell[0].p[Y1] = OH;
-        cell[0].p[CX] = OW / 2;
-        cell[0].p[CY] = OH / 2;
-        cell[0].p[SC] = 1;
-    }
-    cell_show(watched);
-    for (s = 0; s < ncell; s++)
-        if (cell[s].slot < nslots && live[cell[s].slot] && cell[s].slot != watched)
-            D->want[cell[s].slot] = 1;
+    // recording: every world on the tree draws (the live window shows only the
+    // watched one)
+    if (rec)
+        for (s = 0; s < nslots && s < MVD_SLOTS_MAX; s++)
+            if (live[s] && tile[s].on)
+                D->want[s] = 1;
     (void) collapse_at;
 
     D->want[watched] = map ? 2 : 1;
@@ -893,87 +1039,11 @@ static void text(int x, int y, const char *s)
     }
 }
 
-// Where each panel is going. One: the full frame. Several: side by side, in
-// two rows past three, each world's whole view at the size that fits. A hidden
-// panel is squeezed to nothing toward its outer side, away from the one that
-// stays, its view sliding out with it.
-static void lay_out(int tic)
-{
-    int i, n = 0, k = 0, cols, rows, keep = cell_of(watched);
-    float ch;
-
-    for (i = 0; i < ncell; i++)
-        n += cell[i].shown;
-    cols = n <= 3 ? n : (n + 1) / 2;
-    rows = n <= 3 ? 1 : 2;
-    if (cols < 1)
-        cols = 1;
-    ch = (float) OH / rows;
-    for (i = 0; i < ncell; i++)
-    {
-        cell_t *c = &cell[i];
-        float *t = c->t;
-        if (c->shown)
-        {
-            int col = k % cols, row = k / cols, inrow = row == rows - 1 ? n - cols * (rows - 1) : cols;
-            float w = (float) OW / inrow, sw = w / OW, sh = ch / OH;
-            t[X0] = col * w;
-            t[X1] = (col + 1) * w;
-            t[Y0] = row * ch;
-            t[Y1] = (row + 1) * ch;
-            t[CX] = (t[X0] + t[X1]) / 2;
-            t[CY] = (t[Y0] + t[Y1]) / 2;
-            t[SC] = sw < sh ? sw : sh;
-            k++;
-        }
-        else
-        {
-            int j = c->into >= 0 ? cell_of(c->into) : keep;
-            int right = j < 0 || c->p[CX] >= cell[j].p[CX];
-            float edge = right ? OW : 0, half = (c->p[X1] - c->p[X0]) / 2;
-            t[X0] = t[X1] = edge;
-            t[Y0] = c->p[Y0];
-            t[Y1] = c->p[Y1];
-            t[CX] = edge + (right ? half : -half);
-            t[CY] = c->p[CY];
-            t[SC] = c->p[SC];
-        }
-        if (c->fresh)                   // opens from its own middle
-        {
-            int q;
-            for (q = 0; q < NP; q++)
-                c->p[q] = t[q];
-            c->p[X0] = c->p[X1] = (t[X0] + t[X1]) / 2;
-            c->fresh = 0;
-        }
-    }
-    // critically damped springs: they ease in and out, and never overshoot
-    for (i = 0; i < ncell; i++)
-    {
-        int q;
-        for (q = 0; q < NP; q++)
-        {
-            const float K = 0.03f, B = 0.346f;
-            cell[i].v[q] += K * (cell[i].t[q] - cell[i].p[q]) - B * cell[i].v[q];
-            cell[i].p[q] += cell[i].v[q];
-        }
-    }
-    for (i = 0; i < ncell; )
-        if (!cell[i].shown && cell[i].p[X1] - cell[i].p[X0] < 2)
-        {
-            int j;
-            for (j = i; j < ncell - 1; j++)
-                cell[j] = cell[j + 1];
-            ncell--;
-        }
-        else
-            i++;
-    (void) tic;
-}
-
 // a world's last frame; a new world not drawn yet shows its parent's picture
 static const uint8_t *frame_of(int slot)
 {
+    if (slot < MVD_SLOTS_MAX && has_still[slot])
+        return still[slot];
     int b = D->buf[slot];
     if (b < 0 && D->parent[slot] >= 0 && D->buf[D->parent[slot]] >= 0)
     {
@@ -983,70 +1053,206 @@ static const uint8_t *frame_of(int slot)
     return b >= 0 ? D->frame[slot][b] : NULL;
 }
 
-static void compose(void)
+static int busy(int tic)
 {
-    int i, k, x, y;
+    return tic < fork_until || (fold_tic >= 0 && tic >= fold_tic - 70 && tic < fold_tic) || tic < fold_done + 30;
+}
 
-    // one panel, the full frame: a plain upscale
-    if (ncell == 1 && cell[0].p[SC] > 0.999f && cell[0].p[X0] < 0.5f && cell[0].p[X1] > OW - 0.5f
-        && fabsf(cell[0].p[CX] - OW / 2) < 0.5f && fabsf(cell[0].p[CY] - OH / 2) < 0.5f)
+// what a tile of this size shows: the whole view (filling it), then, smaller,
+// the middle of the view, then, smallest, the marine's face
+static void framing(tile_t *t, float *ocx, float *ocy, float *k)
+{
+    float w = t->x1 - t->x0, h = t->y1 - t->y0, sz = fminf(w / OW, h / OH);
+    float kw = fmaxf(w / FW, h / (FH * 1.2f)), km = kw * 2.2f, kf = fminf(w / 44.0f, h / (34 * 1.2f));
+    float cx = FW / 2, cy = FH / 2, kk = kw, f;
+
+    if (kf < km && sz < 0.15f)
+        kf = km;                        // never zoom out again to reach the face
+    if (sz < 0.06f)
     {
-        const uint8_t *f = frame_of(cell[0].slot);
-        for (y = 0; y < OH; y++)
-            for (x = 0; x < OW; x++)
-                out[y * OW + x] = f ? f[(y * FH / OH) * FW + x * FW / OW] : 0;
-        memset(outpal, D->pal[cell[0].slot], sizeof(outpal));
-        return;
+        kk = kf; cx = 155; cy = 184;
     }
-    memset(out, 0, sizeof(out));
-    memset(outpal, 0, sizeof(outpal));      // black, whatever a world's palette
-    // the watched world's panel last, on top
-    for (k = 0; k <= ncell; k++)
+    else if (sz < 0.15f)
     {
-        const cell_t *c;
-        const uint8_t *f;
-        int x0, x1, y0, y1;
-        float sx, sy;
+        f = (0.15f - sz) / 0.09f;
+        kk = km * powf(kf / km, f); cx = FW / 2 + (155 - FW / 2) * f; cy = 84 + (184 - 84) * f;
+    }
+    else if (sz < 0.35f)
+    {
+        f = (0.35f - sz) / 0.2f;
+        kk = kw * powf(km / kw, f); cy = FH / 2 + (84 - FH / 2) * f;
+    }
+    // keep the frame's edges out of the tile where the view is big enough to fill it
+    if (FW * kk >= w) cx = fmaxf(w / 2 / kk, fminf(cx, FW - w / 2 / kk));
+    if (FH * 1.2f * kk >= h) cy = fmaxf(h / 2 / (1.2f * kk), fminf(cy, FH - h / 2 / (1.2f * kk)));
+    *k = kk;
+    *ocx = cx;
+    *ocy = cy;
+}
 
-        i = k < ncell ? k : cell_of(watched);
-        if (i < 0 || (k < ncell && cell[i].slot == watched))
+static void spring(float *p, float *v, float target, float k)
+{
+    *v += k * (target - *p) - 2 * sqrtf(k) * *v;
+    *p += *v;
+}
+
+static void lay_out(int tic)
+{
+    static float tgt[MVD_SLOTS_MAX];
+    int s, f = watched, n = D->n < MVD_SLOTS_MAX ? D->n : MVD_SLOTS_MAX;
+    int reveal = fold_tic >= 0 && tic >= fold_tic - 70 && tic < fold_tic;
+    int hold = tic < fork_until && fork_a >= 0 && fork_b >= 0 && tile[fork_a].on && tile[fork_b].on;
+    float others = 0, total = 0;
+
+    if (root < 0)
+        return;
+    if (f >= n || !tile[f].on || tile[f].how != T_LIVE)
+        f = -1;
+    for (s = 0; s < n; s++)
+    {
+        tile_t *t = &tile[s];
+        if (!t->on)
             continue;
-        c = &cell[i];
-        f = frame_of(c->slot);
-        x0 = (int) (c->p[X0] + 0.5f); x1 = (int) (c->p[X1] + 0.5f);
-        y0 = (int) (c->p[Y0] + 0.5f); y1 = (int) (c->p[Y1] + 0.5f);
-        if (x0 < 0) x0 = 0;
-        if (x1 > OW) x1 = OW;
-        if (y0 < 0) y0 = 0;
-        if (y1 > OH) y1 = OH;
-        sx = c->p[SC] * OW / FW;
-        sy = c->p[SC] * OH / FH;
-        for (y = y0; y < y1; y++)
+        if (t->how == T_CRUSHED || (t->how != T_LIVE && tic >= t->since + 105))
+            tgt[s] = 0;                         // crushed; or a tombstone, reclaimed
+        else if (reveal || f < 0)
+            tgt[s] = 1;
+        else if (s == f || (hold && (s == fork_a || s == fork_b)))
+            tgt[s] = -1;                        // the focus: below
+        else
+            tgt[s] = ldexpf(1, -tree_dist(leaf_of[f], leaf_of[s]));
+        if (tgt[s] > 0)
+            others += tgt[s];
+    }
+    for (s = 0; s < n; s++)
+        if (tile[s].on && tgt[s] < 0)
+            tgt[s] = others > 0 ? (hold ? 2 : 4) * others : 1;
+    for (s = 0; s < n; s++)
+        if (tile[s].on)
         {
-            int fy = (int) floorf(FH / 2 + (y - c->p[CY]) / sy);
-            for (x = x0; x < x1; x++)
-            {
-                int fx = (int) floorf(FW / 2 + (x - c->p[CX]) / sx);
-                int in = f && fx >= 0 && fx < FW && fy >= 0 && fy < FH;
-                out[y * OW + x] = in ? f[fy * FW + fx] : 0;
-                outpal[y * OW + x] = in ? D->pal[c->slot] : 0;    // its own pain and pickups
-            }
+            spring(&tile[s].w, &tile[s].wv, tgt[s], tile[s].how == T_CRUSHED ? 0.09f : 0.03f);
+            if (tile[s].w < 0)
+                tile[s].w = 0;
+            total += tile[s].w;
         }
-        // the seam: two white pixels where a panel meets the next
-        if (x0 > 0 && x1 > x0)
-            for (y = y0; y < y1; y++)
+    for (s = 0; s < n; s++)
+        if (tile[s].on && tgt[s] == 0 && tile[s].w < total * 0.002f && root != leaf_of[s])
+            tree_remove(s);
+    if (root < 0)
+        return;
+    place(root, 0, OW, 0, OH);
+    ntiles = 0;
+    for (s = 0; s < n; s++)
+    {
+        tile_t *t = &tile[s];
+        float ox, oy, k;
+        if (t->how == T_MERGED && !t->on && tic < t->since + 40 && t->into >= 0 && tile[t->into].on)
+        {
+            // sliding onto its twin
+            tile_t *u = &tile[t->into];
+            t->x0 += (u->x0 - t->x0) * 0.15f; t->x1 += (u->x1 - t->x1) * 0.15f;
+            t->y0 += (u->y0 - t->y0) * 0.15f; t->y1 += (u->y1 - t->y1) * 0.15f;
+        }
+        else if (!t->on)
+            continue;
+        ntiles += t->on;
+        framing(t, &ox, &oy, &k);
+        spring(&t->p[CX], &t->v[CX], ox, 0.03f);
+        spring(&t->p[CY], &t->v[CY], oy, 0.03f);
+        spring(&t->p[KK], &t->v[KK], k, 0.03f);
+        {
+            // the zoom eases, but never so far behind the tile that its picture
+            // stops filling it
+            float w = t->x1 - t->x0, h = t->y1 - t->y0, kw = fmaxf(w / FW, h / (FH * 1.2f));
+            if (t->p[KK] < kw)
             {
-                out[y * OW + x0] = out[y * OW + x0 + (x0 + 1 < OW)] = 4;
-                outpal[y * OW + x0] = outpal[y * OW + x0 + (x0 + 1 < OW)] = 0;
+                t->p[KK] = kw;
+                if (t->v[KK] < 0) t->v[KK] = 0;
             }
-        if (y0 > 0 && x1 > x0)
-            for (x = x0; x < x1; x++)
+            k = t->p[KK];
+            t->p[CX] = fmaxf(w / 2 / k, fminf(t->p[CX], FW - w / 2 / k));
+            t->p[CY] = fmaxf(h / 2 / (1.2f * k), fminf(t->p[CY], FH - h / 2 / (1.2f * k)));
+        }
+    }
+}
+
+static void draw_tile(int s, int tic)
+{
+    tile_t *t = &tile[s];
+    const uint8_t *f = frame_of(s);
+    int x0 = (int) (t->x0 + 0.5f), x1 = (int) (t->x1 + 0.5f), y0 = (int) (t->y0 + 0.5f), y1 = (int) (t->y1 + 0.5f);
+    int x, y, pal = D->pal[s], col = col_ix[COLOR_OF(s)], fade = 0;
+    static int fx[OW];
+
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > OW) x1 = OW;
+    if (y1 > OH) y1 = OH;
+    if (x1 - x0 < 1 || y1 - y0 < 1)
+        return;
+    if (t->how == T_MERGED && !t->on)
+        fade = (tic - t->since) * 256 / 40;         // dissolving into its twin
+    for (x = x0; x < x1; x++)
+        fx[x] = t->how == T_CRUSHED
+                ? (int) floorf(t->sq[0] + (x - t->x0) / (t->x1 - t->x0) * (t->sq[1] - t->sq[0]))
+                : (int) floorf(t->p[CX] + (x - (t->x0 + t->x1) / 2) / t->p[KK]);
+    for (y = y0; y < y1; y++)
+    {
+        int fy = t->how == T_CRUSHED
+                 ? (int) floorf(t->sq[2] + (y - t->y0) / (t->y1 - t->y0) * (t->sq[3] - t->sq[2]))
+                 : (int) floorf(t->p[CY] + (y - (t->y0 + t->y1) / 2) / (1.2f * t->p[KK]));
+        for (x = x0; x < x1; x++)
+        {
+            uint8_t c = 0;
+            if (fade && (int) (((unsigned) (x * 73856093u ^ y * 19349663u) >> 4) & 255) < fade)
+                continue;
+            if (t->how == T_DEAD && tic >= t->since)
+                c = 80 + (((unsigned) (x / 4 * 2654435761u ^ y / 4 * 40503u ^ tic * 2246822519u)) >> 27);
+            else if (f && fx[x] >= 0 && fx[x] < FW && fy >= 0 && fy < FH)
             {
-                out[y0 * OW + x] = 4;
-                outpal[y0 * OW + x] = 0;
+                c = f[fy * FW + fx[x]];
+                if (t->how == T_EXIT && tic > t->since)
+                    c = colormaps[(4 + (tic - t->since < 20 ? (tic - t->since) / 2 : 10)) * 256 + c];
+            }
+            out[y * OW + x] = c;
+            outpal[y * OW + x] = t->how == T_DEAD ? 0 : pal;
+        }
+    }
+    // its colour, round it (white for a moment on a survivor)
+    if (!fade)
+    {
+        int b = tic < flash_until && s == watched ? 4 : col, w = 3;
+        for (y = y0; y < y1; y++)
+            for (x = 0; x < w && x0 + x < x1; x++)
+            {
+                out[y * OW + x0 + x] = out[y * OW + x1 - 1 - x] = b;
+                outpal[y * OW + x0 + x] = outpal[y * OW + x1 - 1 - x] = 0;
+            }
+        for (x = x0; x < x1; x++)
+            for (y = 0; y < w && y0 + y < y1; y++)
+            {
+                out[(y0 + y) * OW + x] = out[(y1 - 1 - y) * OW + x] = b;
+                outpal[(y0 + y) * OW + x] = outpal[(y1 - 1 - y) * OW + x] = 0;
             }
     }
 }
+
+static void compose(int tic)
+{
+    int s, n = D->n < MVD_SLOTS_MAX ? D->n : MVD_SLOTS_MAX;
+
+    colours();
+    memset(out, 0, sizeof(out));
+    memset(outpal, 0, sizeof(outpal));
+    for (s = 0; s < n; s++)
+        if (tile[s].on)
+            draw_tile(s, tic);
+    for (s = 0; s < n; s++)                     // merged ones float on top
+        if (!tile[s].on && tile[s].how == T_MERGED && tic < tile[s].since + 40)
+            draw_tile(s, tic);
+}
+
+static int last_tic = -1, last_nslots, last_n, epilogue;
 
 void MVD_AfterTic(int tic, const int *live, int nslots)
 {
@@ -1058,8 +1264,19 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
         return;
     for (s = 0; s < nslots; s++)
         n += live[s];
-    lay_out(tic);
-    compose();
+    if (epilogue)
+        n = last_n;
+    else
+    {
+        last_tic = tic;
+        last_nslots = nslots;
+        last_n = n;
+    }
+    if (rec)
+    {
+        lay_out(tic);
+        compose(tic);
+    }
     // the first time a screen fills a good part of the view, say whose world it shows
     if (b >= 0 && D->screen_cols[watched] >= (nscr ? 2500 : 600)
         && (nscr ? D->twin[watched] : D->ghost_of[watched]) >= 0
@@ -1071,7 +1288,7 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
     // what was shown: tic, timeline, a screen shot?, automap?, screen pixels on view
     if (dirlog)
         fprintf(dirlog, "%d %d %d %d %d %d\n", tic, watched, watching_screen, D->want[watched] == 2,
-                b >= 0 ? D->screen_cols[watched] : 0, ncell);
+                b >= 0 ? D->screen_cols[watched] : 0, ntiles);
     memset(ovl, 0xff, sizeof(ovl));
     V_UseBuffer(ovl);
     M_snprintf(line, sizeof(line), "TIMELINE %d   %d WORLD%s", watched, n, n == 1 ? "" : "S");
@@ -1093,6 +1310,9 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
                 uint8_t c = ovl[(y * FH / OH) * FW + x * FW / OW];
                 if (c != 0xff)
                 {
+                    // the first line names the watched world: in its colour
+                    if (y < 10 * OH / FH)
+                        c = playpal[3 * c] + playpal[3 * c + 1] > 120 ? col_ix[COLOR_OF(watched)] : 0;
                     out[y * OW + x] = c;
                     outpal[y * OW + x] = 0;
                 }
@@ -1107,10 +1327,16 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
     }
     if (window)
     {
-        int now, y, x;
-        for (y = 0; y < FH; y++)
-            for (x = 0; x < FW; x++)
-                comp[y * FW + x] = out[(y * OH / FH) * OW + x * OW / FW];
+        int now;
+        const uint8_t *f = frame_of(watched);
+        // the live window: the watched world, as Doom shows it
+        if (f)
+            memcpy(comp, f, sizeof(comp));
+        V_UseBuffer(comp);
+        text(2, 2, line);
+        if (tic >= note_from && tic < note_until)
+            text(2, 12, note);
+        V_RestoreBuffer();
         memcpy(I_VideoBuffer, comp, sizeof(comp));
         I_SetPalette(playpal + 768 * (b >= 0 ? D->pal[watched] : 0));
         I_FinishUpdate();
@@ -1124,6 +1350,16 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
 
 void MVD_End(void)
 {
+    // the run is over, the picture is not: three more seconds, every world
+    // frozen, for what was still moving (a collapse's crush, a last exit)
+    if (rec && last_tic >= 0)
+    {
+        static int none[MVD_SLOTS_MAX];
+        int k;
+        epilogue = 1;
+        for (k = 1; k <= 105; k++)
+            MVD_AfterTic(last_tic + k, none, last_nslots);
+    }
     if (dirlog)
         fclose(dirlog);
     dirlog = NULL;

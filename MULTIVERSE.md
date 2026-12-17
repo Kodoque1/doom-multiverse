@@ -288,14 +288,15 @@ Measured at skill 3, with at most 32 timelines (`-mvmax 32`):
 |---|---|---|---|---|
 | one marine, never forking | 1 | 1 | 0 | tic 4505 |
 | tree | 35 | 35 | 0 | tic 3569 |
-| tree, collapse at tic 4000 | 27 | 4, then the survivor | 0 | tic 3569 |
+| tree, collapse at tic 3400 | 15 | the survivor | 0 | tic 3709 |
 | folding at 3 worlds (`-mvcollapseat 3`) | 5, 2 folds | the survivor | 0 | tic 3193 |
 
 Without the wall screens (`-mvnoscreens`, as the demo runs; with screens the bot
 stops to look at them, and the runs differ). Every timeline of the tree reaches
 the exit, the first 936 tics (27 seconds) ahead of the lone marine; folding
-twice, 1,312 tics (37 seconds) ahead. With the collapse at tic 4000, 24
-universes become one (438 memory reads). No timeline is left stuck. All
+twice, 1,312 tics (37 seconds) ahead. With the collapse at tic 3400, 15
+universes become one (267 memory reads), and the survivor finishes alone at tic
+3709, 796 tics ahead of the lone marine. No timeline is left stuck. All
 deterministic. The merge audit passes; no merge happens, as expected on a real
 level. (Before the bot moved like a person, the same level took 7,000 tics: 50
 of 52 timelines finished, 2 died.)
@@ -303,7 +304,7 @@ of 52 timelines finished, 2 died.)
 ```sh
 python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
 build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 \
-    -nosound -nomusic -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout run
+    -nosound -nomusic -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 3400 -mvout run
 ```
 
 `MV_NAVDEBUG=1` logs each timeline's goals, give-ups and, when it has nothing left
@@ -346,12 +347,12 @@ traced runs.
 - **Equal worlds, separate pages.** On the diamond, universes 0 and 2 hash equal
   from tic 102 (the same teleporter pad, the same tic). The kernel still keeps
   both copies; the merge at the next checkpoint (tic 136) frees 31 pages.
-- **24 universes in 23.5 MB**, at most 6,028 physical pages, where 24 copies
-  would take 389 MB. About 82 pages per extra universe. Just before the collapse,
-  4,058 of a universe's 4,147 pages exist once, shared by all 24; 89 differ, 59 of
-  them in 24 versions.
-- **The collapse** reads 438 objects and memories at the same addresses in every
-  universe, in 9 ms (traced). Memory drops to 4,147 pages.
+- **15 universes in 20.6 MB**, at most 5,270 physical pages, where 15 copies
+  would take 243 MB. About 80 pages per extra universe. Just before the collapse,
+  4,059 of a universe's 4,147 pages exist once, shared by all 15; 88 differ, 56 of
+  them in 15 versions.
+- **The collapse** reads 267 objects and memories at the same addresses in every
+  universe, in 13 ms (traced). Memory drops to 4,147 pages.
 
 **Reading can copy.** The first tracer read pages with `process_vm_readv`, the
 call the collapse uses. Since Linux 5.19 it pins what it reads, and the kernel
@@ -365,7 +366,7 @@ since everything it reads was already private.
 build/src/chocolate-doom ... -file maps/diamond.wad -warp 1 -skill 4 -multiverse -mvmode tree \
     -mvrun 400 -mvout dia -mvtrace dia -mvtraceevery 1 -mvtracewrites
 build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multiverse -mvmode tree \
-    -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout m01 -mvtrace m01 -mvtracedense 900 -mvtracewrites -mvnoscreens
+    -mvmax 32 -mvrun 14000 -mvcollapse 3400 -mvout m01 -mvtrace m01 -mvtracedense 900 -mvtracewrites -mvnoscreens
 python3 tools/export_stage.py maps/fd2map01.wad m01 maps/diamond.wad dia > stage.json
 python3 tools/build_underneath.py stage.json
 ```
@@ -375,7 +376,7 @@ python3 tools/build_underneath.py stage.json
 `-mvdemo` opens a window on one timeline and shows it as Doom: its view, its
 status bar, its automap. `-mvrecord FILE.mp4` records the same thing (through
 ffmpeg, at 1280x960) instead of opening a window. `media/highlights.mp4` is a
-29-second cut of the MAP01 run with a collapse; `media/folding.mp4`, a 32-second
+33-second cut of the MAP01 run with a collapse; `media/folding.mp4`, a 30-second
 cut of the run that folds twice. Both run with `-mvnoscreens`: ghosts instead of
 wall screens.
 
@@ -392,30 +393,53 @@ from or into, while its marine is within 600 units; otherwise the living world
 whose marine is nearest, if any is that near. Right after a fork the two worlds
 are identical, so there is nothing to see; ghosts appear as the worlds drift
 apart. None is drawn within 64 units of the eye. On the MAP01 run with a
-collapse, ghosts are on view for 19 of its 114 seconds.
+collapse, ghosts are on view for 24 of its 106 seconds.
 
-**The picture is made of panels**, one per world shown. Normally one, filling the
-frame. At a fork of the watched world it is cut down the middle: both halves are
-still the same picture (the new world is a copy), then each slides outward and
-zooms out until it shows its own world whole, at half width, the gap at the seam
-filling in with each world's own view. Three seconds later the kept one widens
-back to the full frame and the other slides off its edge. A collapse is known in
-advance (the tree is full, the fold comes fifteen seconds later), so two seconds
-before it the picture opens into one panel per living world, up to eight. At the
-fold the survivor widens back and squeezes the others out, frozen on their last
-frame; a caption says how many worlds folded and what the survivor now
-remembers, then its automap opens on the rooms it inherited. Every edge, centre
-and zoom eases on a critically damped spring. Each panel keeps its own world's
-palette: one world's pain flash reddens only its own panel.
+**The recording is the fork tree.** The window shows one world, the watched one.
+The recording shows every living world at once, as a treemap of the fork tree,
+with one rule: one gesture per operation on worlds, and nothing else moves the
+picture.
+
+- **Fork: a tile splits.** Only the tile of the world that forked, down the
+  middle of its longer side. Both halves are still the same picture (the new
+  world is a copy), each showing the half of it it covers; then each eases to
+  show its own world whole. Two forks are two splits, one after the other: a
+  three-way picture is always 1 + (1 + 1), never three equal thirds out of one.
+- **Focus: sizes follow the tree.** The watched world fills about 80% of the
+  frame. Every other world weighs half as much per step away from it in the tree
+  (2^-d), so its twin gets the biggest side tile and distant cousins the smallest.
+  For three seconds after a fork, both sides of it share the focus. When the
+  director cuts, the sizes ease from one focus to the other.
+- **What a tile shows depends on its size:** the whole view, then, as it shrinks,
+  the middle of the view, then the marine's face in the status bar.
+- **Collapse: a pull-back, then a crush.** A fold is known in advance (the tree is
+  full, or the tic is set), so two seconds before it every tile eases to the same
+  size: all the worlds about to fold, side by side. At the fold the others are
+  crushed into nothing, frozen on their last frame, while the survivor, its border
+  flashing white, grows to take their place; a caption says how many worlds
+  folded and what the survivor now remembers, then its automap opens on the rooms
+  it inherited.
+- **Merge: slide, then dissolve.** A world found identical to its twin slides
+  onto the twin's tile and dissolves into it: nothing was lost.
+- **Endings: a tombstone, then reclaimed.** A dead world's tile turns to static,
+  an exited world's last frame darkens; three seconds later the tile shrinks away.
+- **One colour per world**, everywhere: its tile's border, its ghost's tint, its
+  arrow on the automap, the caption when it is the one watched.
+
+Every edge, centre and zoom eases on a critically damped spring; a tile's zoom
+never lags so far that its picture stops filling it. Each tile keeps its own
+world's palette: one world's pain flash reddens only its own tile. The recording
+runs three seconds past the last tic, every world frozen, so the last gesture
+finishes.
 
 Every timeline draws its own frame, in its own process, into shared memory; the
-coordinator only shows it. Only the worlds on view and up to three scouts
-(below) draw, so the multiverse runs at 35 tics a second while it is being
-watched.
+coordinator only shows it. In the window only the watched world and up to three
+scouts (below) draw, so the multiverse runs at 35 tics a second while it is being
+watched; a recording draws every living world.
 
-- **The automap** (Tab) shows the other timelines' marines. White: this one.
-  Green: its twin, the timeline it last forked from or into. Grey: the others.
-  A blue cross: one that died. The rooms shown are the ones this marine's bot
+- **The automap** (Tab) shows the other timelines' marines, each an arrow in its
+  world's colour: biggest for this one, then its twin (the timeline it last
+  forked from or into), then the others. A cross in its colour: one that died. The rooms shown are the ones this marine's bot
   remembers, so at a collapse the survivor's map fills in with every room its
   other selves walked through.
 - **Screens** (for playing; `-mvnoscreens` leaves them out) on six walls show the
@@ -442,13 +466,13 @@ watched.
   the renderer counts how many ghost (or screen) pixels it really drew, a ghost
   near the middle of the view weighing up to four times one at its edge. The best
   one, if at least 600 (2,500 for screens), gets the cut. When the followed world ends it moves to the twin, or the nearest living
-  ancestor; at a collapse, to the survivor. It does not cut while panels are
-  open. It opens the automap for three seconds every thirty (not during a screen
+  ancestor; at a collapse, to the survivor. It does not cut during a fork's
+  three seconds, the two before a fold, or just after one. It opens the automap for three seconds every thirty (not during a screen
   shot), and after each collapse.
   Captions name forks, deaths, exits and whose ghost is in view.
 - `-mvdirlog FILE` logs what the director showed, tic by tic, with the screen
   (or ghost) pixels on view; `tools/cut_highlights.py` cuts a reel from it: the
-  first three seconds, the first fork, the first automap after it, the six
+  first fork (two seconds of one world, then the split), the first automap after it, the six
   shots where a ghost (or screen) gets biggest, every collapse, a watched marine
   leaving the level, with a short dip to black between them (a straight cut from
   one room to another reads as a teleport).
@@ -466,14 +490,14 @@ change the run: the bot looks at them.)
 ```sh
 python3 tools/navmesh.py freedoom2.wad MAP01 maps/fd2map01.wad
 build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
-    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvout run
+    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 3400 -mvout run
 python3 tools/screens.py maps/fd2map01.wad run
 build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
-    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 4000 -mvdemo       # with screens
-build/src/chocolate-doom ... -mvcollapse 4000 -mvnoscreens -mvdemo                 # with ghosts only
+    -multiverse -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 3400 -mvdemo       # with screens
+build/src/chocolate-doom ... -mvcollapse 3400 -mvnoscreens -mvdemo                 # with ghosts only
 
 # or record, and cut a reel
-build/src/chocolate-doom ... -mvcollapse 4000 -mvnoscreens -mvout rec -mvrecord full.mp4 -mvdirlog dir.log
+build/src/chocolate-doom ... -mvcollapse 3400 -mvnoscreens -mvout rec -mvrecord full.mp4 -mvdirlog dir.log
 python3 tools/cut_highlights.py full.mp4 dir.log rec highlights.mp4
 # folding: grow to 3 worlds, explore, fold, fork again
 build/src/chocolate-doom ... -mvcollapseat 3 -mvnoscreens -mvout folds -mvrecord folds.mp4 -mvdirlog folds.log

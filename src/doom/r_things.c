@@ -419,6 +419,7 @@ R_DrawVisSprite
     {
 	// NULL colormap = shadow draw
 	colfunc = vis->ghost ? R_DrawGhostColumn : fuzzcolfunc;
+	dc_ghostmap = vis->ghost ? r_ghostmaps[(vis->ghost - 1) & 15] : NULL;
     }
     else if (vis->mobjflags & MF_TRANSLATION)
     {
