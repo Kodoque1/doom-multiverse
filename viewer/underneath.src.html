@@ -352,6 +352,11 @@ function drawSlab(S, alpha = 1) {
   g.fillStyle = "rgba(11,11,13,0.82)"; g.fillRect(S.x - 6, S.y - 6, S.w + 12, S.h + 12);
   g.globalAlpha = alpha; g.drawImage(S.cv, S.x, S.y, S.w, S.h); g.globalAlpha = 1;
 }
+// a page in two versions, one each: half one world's colour, half the other's
+function markSplit(S, pages, ca, cb) {
+  const q = Math.max(1, S.c - (S.c > 3 ? 1 : 0));
+  for (const i of pages) { const [x, y] = cell(S, i); g.fillStyle = ca; g.fillRect(x, y, q / 2, q); g.fillStyle = cb; g.fillRect(x + q / 2, y, q / 2, q); }
+}
 function mark(S, pages, color, grow = 0) {
   const q = Math.max(1, S.c - (S.c > 3 ? 1 : 0));
   g.fillStyle = color;
@@ -456,6 +461,29 @@ function leader(cam, from, to, color, dx = 0, alpha = 0.6) {
   g.strokeStyle = color; g.lineWidth = 1.5; g.globalAlpha *= alpha; g.lineCap = "round";
   g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); g.globalAlpha /= alpha;
 }
+// A teleport cuts a path (a straight line would cross walls): its two ends are
+// joined by a dotted arc in the world's colour.
+function jumpsOf(run) {
+  const out = [];
+  for (const s in run.tracks) {
+    const tr = run.tracks[s], n = tr.xy.length / 2;
+    for (let i = 0; i + 1 < n; i++)
+      if (Math.abs(tr.xy[2 * i + 2] - tr.xy[2 * i]) + Math.abs(tr.xy[2 * i + 3] - tr.xy[2 * i + 1]) > run.every * 40)
+        out.push({s: +s, t: tr.t0 + (i + 1) * run.every, a: [tr.xy[2 * i], tr.xy[2 * i + 1], tr.z[i]], b: [tr.xy[2 * i + 2], tr.xy[2 * i + 3], tr.z[i + 1]]});
+  }
+  return out;
+}
+function drawJumps(cam, jumps, T, window = 1e9) {
+  g.setLineDash([2, 4]); g.lineWidth = 1.3;
+  for (const j of jumps) {
+    if (j.t > T || T - j.t > window) continue;
+    const a = P(cam, j.a[0], j.a[1], j.a[2] + 6), b = P(cam, j.b[0], j.b[1], j.b[2] + 6), lift = Math.min(60, Math.hypot(b[0] - a[0], b[1] - a[1]) * 0.35);
+    g.strokeStyle = wc(j.s); g.globalAlpha = 0.6 * (window < 1e9 ? 1 - (T - j.t) / window : 1);
+    g.beginPath(); g.moveTo(a[0], a[1]); g.quadraticCurveTo((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - lift, b[0], b[1]); g.stroke();
+  }
+  g.setLineDash([]); g.globalAlpha = 1;
+}
+let JUMPS_L = null, JUMPS_S = null;
 function standee(cam, w, color, idx, dx = 0, ring) {   // a pin standing on the floor, a face on top
   const a = P(cam, w[0], w[1], w[2]), b = P(cam, w[0], w[1], w[2] + 44), al0 = g.globalAlpha;
   a[0] += dx; b[0] += dx;
@@ -498,7 +526,13 @@ function drawLevel(T, o = {}) {
   else if (live.length > 1) { const h = row(MEM.hot, T); for (let i = 1; i < h.length; i++) copied.push(h[i]); }
   if (o.slab) {
     drawSlab(SLAB, o.dimSlab ?? 1);
-    if (T < MEM.writes.length) { mark(SLAB, mine[1], wc(1)); mark(SLAB, mine[0], wc(0)); }
+    if (T < MEM.writes.length) {
+      // a write after the fork gives the writer a copy, and leaves the other with
+      // the original, no longer shared: one version each
+      const in1 = new Set(mine[1]), both = mine[0].filter(pg => in1.has(pg)), in0 = new Set(mine[0]);
+      mark(SLAB, mine[0].filter(pg => !in1.has(pg)), wc(0)); mark(SLAB, mine[1].filter(pg => !in0.has(pg)), wc(1));
+      markSplit(SLAB, both, wc(0), wc(1));
+    }
     else mark(SLAB, copied, C.versions);              // in several versions: no one owner
     if (T < MEM.writes.length - 1 && rate < 14 && !o.noFlash) mark(SLAB, MEM.writes[Math.max(1, Math.ceil(T))], "#ffffff", 0.5);
     text(fmt(MEM.n) + " pages: one world", SLAB.x, SLAB.y + SLAB.h + 15, {size: 11});
@@ -518,6 +552,7 @@ function drawLevel(T, o = {}) {
   for (const [t, s] of LV.events.exit) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.fillStyle = C.exit; g.beginPath(); g.moveTo(p[0], p[1] - 4); g.lineTo(p[0] + 4, p[1]); g.lineTo(p[0], p[1] + 4); g.lineTo(p[0] - 4, p[1]); g.fill(); }
   for (const [t, s] of LV.events.death) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.globalAlpha = 0.8; marine(p, FACE_DEAD); g.globalAlpha = 1; }
   if (!o.noDiff) diffMarks(T);
+  drawJumps(camL, JUMPS_L || (JUMPS_L = jumpsOf(LV)), T, 420);
   // the worlds
   // every face where its marine is: a copy is born on its parent's spot, one
   // face on the other, and they part as the two worlds walk apart
@@ -543,9 +578,11 @@ function drawLevel(T, o = {}) {
   }
   // pages on their way from the slab to the world that wrote them
   if (o.slab) for (const fl of flights) {
-    const a = cellMid(SLAB, fl.pg), e = ease(fl.f), x = lerp(a[0], fl.to[0], e), y = lerp(a[1], fl.to[1], e) - Math.sin(e * Math.PI) * 26;
-    g.strokeStyle = wc(fl.s); g.globalAlpha = 0.25; g.lineWidth = 1; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(x, y); g.stroke(); g.globalAlpha = 1;
-    const sz = lerp(Math.max(3, SLAB.c), q, e); g.fillStyle = wc(fl.s); g.fillRect(x - sz / 2, y - sz / 2, sz, sz);
+    // each version leaves from its own half of the cell (timeline 0 left, 1 right)
+    const a = cellMid(SLAB, fl.pg), e = ease(fl.f), ax = a[0] + (fl.s ? 1 : -1) * SLAB.c / 4;
+    const x = lerp(ax, fl.to[0], e), y = lerp(a[1], fl.to[1], e) - Math.sin(e * Math.PI) * 26;
+    g.strokeStyle = wc(fl.s); g.globalAlpha = 0.25; g.lineWidth = 1; g.beginPath(); g.moveTo(ax, a[1]); g.lineTo(x, y); g.stroke(); g.globalAlpha = 1;
+    const sz = lerp(Math.max(1.5, SLAB.c / 2), q, e); g.fillStyle = wc(fl.s); g.fillRect(x - sz / 2, y - sz / 2, sz, sz);
   }
   // what was just copied, by name
   notes = notes.filter(n => now - n.born < 4200);
@@ -742,7 +779,7 @@ const scenes = [
 },
 {
   title: "A write copies one page",
-  detail: COPIES[0] + " pages in the first tic, " + COPIES[1] + " in the next. Then a trickle.",
+  detail: COPIES[0] + " pages in the first tic, " + COPIES[1] + " in the next. Then a trickle. The writer gets a copy and the other keeps the original, no longer shared: one version each, half and half on the map. White: written this tic.",
   dur: 13, T: t => t < 5.5 ? FORK1 - 0.98 + t * 0.56 : lerp(FORK1 + 2.1, FORK2 - 4, ease((t - 5.5) / 7.5)), minExt: 1300, river: true,
   draw(T) { drawLevel(T, {slab: true}); }
 },
@@ -759,6 +796,7 @@ const scenes = [
     text("a test map", I.x + 8, I.y + 16, {size: 11});
     faceH = phone ? 24 : 31;
     const pos = {};
+    drawJumps(camS, JUMPS_S || (JUMPS_S = jumpsOf(SM)), tic);
     // every face where its marine is: the copies are born on their parent's spot
     // and part as they walk apart; on the pad the two equal worlds stand on one spot
     for (const s of [2, 1, 0]) {                      // the parent drawn last, on top
