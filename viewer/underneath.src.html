@@ -47,8 +47,8 @@ const LV = DATA.level, SM = DATA.small, MEM = LV.mem;
 const NW = Math.max(...MEM.own.map(r => r[1].length));   // the most worlds memory was sampled with
 const glc = document.getElementById("gl"), ov = document.getElementById("ov"), g = ov.getContext("2d");
 // Colours: each timeline its own (WCOL), for it and for the pages it alone owns;
-// grey = a page in several versions; blue = a read from outside; green = equal.
-const C = {bg:"#0b0b0d", ink:"#ece9e4", mute:"#8d8880", own:"#f5b23a", read:"#8fb8ff", same:"#3ccf6e",
+// grey = a page in several versions; cyan = a read from outside; green = equal.
+const C = {bg:"#0b0b0d", ink:"#ece9e4", mute:"#8d8880", own:"#f5b23a", read:"#5fe3e0", same:"#3ccf6e",
   exit:"#c48cff", versions:"#bdb7ad", dead:"#ff5a4f", kind:["#3b3b45", "#2a2a30", "#1e1e22"], frame:"#3a3a40"};
 // Each timeline its colour, everywhere (the same as in the video): Doom's marine
 // colours (green, red, brown), six from its palette's ramps, its grey marine last.
@@ -639,7 +639,7 @@ function drawWindow(T, o = {}) {
     for (let k = 0; k < NE; k++) { g.fillStyle = k === 0 ? C.ink : C.kind[0]; g.fillRect(B.x + lab + k * cw, y + rh * 0.2, Math.max(1, cw - 1), Math.max(1, rh * 0.6)); }
   }
   g.globalAlpha = al0;
-  // who reads whom: blue, the colour of a read from outside
+  // who reads whom: cyan, the colour of a read from outside
   if (o.reads !== false) for (const [r, so, d, n] of readsAt(T)) {
     if (!alive.has(r) || !alive.has(so) || (o.only && !o.only.includes(r))) continue;
     const ya = rowY(so) + rh / 2, yb = rowY(r) + rh / 2, x = B.x + B.w + 4, bend = 8 + Math.abs(yb - ya) * 0.25;
@@ -701,6 +701,9 @@ for (const [s, pg, w] of MEM.reads) {
   else RD.wrote.push(pg);
 }
 const BRAIN_PAGE = RD.brain;
+const BEFORE_OWN = MEM.before_own || {};
+const ALL_OWN = (() => { const c = {}; for (const v of Object.values(BEFORE_OWN)) for (const pg of v) c[pg] = (c[pg] || 0) + 1;
+  return Object.values(c).filter(n => n === Object.keys(BEFORE_OWN).length).length; })();
 const ROOMS = LV.events.rooms || [0, 0];
 function drawStack(T, t) {
   const V = L.view, ws = [SURV, ...GONE], K = ws.length;
@@ -723,6 +726,9 @@ function drawStack(T, t) {
     g.fillStyle = "rgba(11,11,13,0.96)"; g.fillRect(lx - 2, ly - 2, Sz + 4, SLAB.rows * cs + 4);
     g.globalAlpha = a * (k ? 0.55 : 1); g.drawImage(SLAB.cv, lx, ly, Sz, SLAB.rows * cs); g.globalAlpha = a;     // its own pages, the same map in every world
     g.strokeStyle = wc(s); g.globalAlpha = a * (k ? 0.6 : 1); g.lineWidth = k ? 1 : 1.5; g.strokeRect(lx - 1.5, ly - 1.5, Sz + 3, SLAB.rows * cs + 3); g.globalAlpha = a;
+    // the pages this world alone owns, in its colour: the same addresses in every layer
+    g.fillStyle = wc(s);
+    for (const pg of BEFORE_OWN[s] || []) { const [px, py] = at2(k, pg); g.fillRect(px, py, cs, cs); }
     const lit = (pg, when, col) => { if (t < when) return; const [px, py] = at2(k, pg), gr = 1 + 1.5 * (1 - ease((t - when) / 0.4));
       g.fillStyle = col; g.fillRect(px - gr, py - gr, cs + 2 * gr, cs + 2 * gr); };
     if (RD.brain >= 0) lit(RD.brain, tBrain(k), k === 0 && t >= 4.2 ? wc(SURV) : C.read);
@@ -744,7 +750,7 @@ function drawStack(T, t) {
   const [fx, fy] = at2(0, 0), bottom = fy - SLAB.curve[0][1] * cs + SLAB.rows * cs;
   text(fmt(Math.min(reads, LV.events.collapse[2])) + " reads", x0, bottom + 22, {size: 12, color: C.read});
   if (t >= 4.2) text("1 page written: " + ROOMS[0] + (phone ? " new rooms" : " rooms it had never been in"), x0, bottom + 40, {size: 12, color: wc(SURV)});
-  setDetail(t < 1 ? K + " worlds. In each, every object sits at the same address." :
+  setDetail(t < 1 ? K + " worlds. In each, every object sits at the same address. In its colour, the pages that world alone owns: " + ALL_OWN + " addresses exist in " + K + " versions, one each." :
     t < 3.4 ? "The ancestor reads, in every world, its bot's memory, then each of its " + (NE - 1) + " monsters: " + LV.events.collapse[2] + " reads, " + MEM.collapse_ms[0] + " ms." :
     t < 5.2 ? "The monsters: " + (ROOMS[1] ? ROOMS[1] + " it had not seen die." : "every dead one, it had seen die.") + " The bot memories: " + ROOMS[0] + " rooms it had never been in, written into a page of its own." :
     "The other " + (K - 1) + " exit. Their own pages go back to the kernel.");

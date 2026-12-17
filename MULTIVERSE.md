@@ -361,7 +361,7 @@ worlds in frame:
   mapping is not copied on write: a `MAP_SHARED` window, the same physical pages
   in every world. Every tic each world writes its row there, its marine and its
   18 monsters (19 entries), and its renderer reads a sibling's row of the tic
-  before. The page shows the window row by row, who reads whom (in blue), then two
+  before. The page shows the window row by row, who reads whom (in cyan, the colour of reads), then two
   real frames from a drawn run of the same level (same events): at tic 2,295
   timeline 0 reads timeline 3's row, 8 of the 19 entries differ (the other
   marine, 4 monsters dead there and alive here, 2 that died elsewhere, 1 that
@@ -381,7 +381,9 @@ worlds in frame:
   walk-over triggers, shots only for gun-triggered lines; teleporters and exits
   are left out). Rooms every living timeline has stay grey.
 - **The collapse, read by read:** the 15 address spaces stacked, the same page
-  map in each. The ancestor reads each world's bot memory (15 reads), then each of
+  map in each, and in each, in its colour, the pages that world alone owns just
+  before (57 to 85; 56 addresses exist in 15 versions, one each). The ancestor
+  reads each world's bot memory (15 reads), then each of
   the 18 monsters in the 14 others (252): 267, all at the same addresses (one page
   for the bot memory, 8 for the monsters). The survivor had already seen every
   monster the others killed, so nothing comes from them; the bot memories bring

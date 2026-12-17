@@ -263,7 +263,18 @@ def memory(prefix, dense):
                 if gi[pg] >= 0:
                     cnt[(int(r["slot"]), int(gi[pg]), what[r["what"]])] += 1
         reads = [[k[0], k[1], k[2], c] for k, c in sorted(cnt.items())]
-    return {"reads": reads, "n": len(pres), "kind": [kind_of(rng, int(p)) for p in pres], "labels": labs, "label": lab_of,
+    # just before the collapse's reads (the tracer's -tic snapshot): each world's
+    # own pages, those no other world shares
+    before_own = {}
+    if before:
+        t, sl, fr = before[0]
+        for k, s in enumerate(sl):
+            shared = np.zeros(NP, bool)
+            for j in range(len(sl)):
+                if j != k:
+                    shared |= fr[j] == fr[k]
+            before_own[str(s)] = [int(g) for g in gi[np.nonzero(~shared & (fr[k] > 0))[0]] if g >= 0]
+    return {"reads": reads, "before_own": before_own, "n": len(pres), "kind": [kind_of(rng, int(p)) for p in pres], "labels": labs, "label": lab_of,
             "named": named, "writes": writes, "priv": priv, "hot": hot, "own": own,
             "writes_mean": round(sum(allw) / len(allw), 1),
             "fork_ms": [round(int(c["ns"]) / 1e6, 2) for c in cost if c["what"] == "fork"],
