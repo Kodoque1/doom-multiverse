@@ -225,6 +225,7 @@ function row(rows, t) {                            // the memory sample at or be
 }
 const ownOf = (r, s) => { const k = r[1].indexOf(s); return k < 0 ? 0 : r[2][k]; };
 const SLOTS = Object.keys(LV.tracks).map(Number).sort((a, b) => a - b);
+for (const run of [LV, SM]) { run.parentOf = {}; for (const [, a, c] of run.events.fork) run.parentOf[c] = a; }
 const [KT, SURV] = LV.events.collapse;
 const GONE = SLOTS.filter(s => s !== SURV && lastOf(LV, s)[3] >= KT - LV.every && lastOf(LV, s)[3] <= KT);
 const FORK1 = LV.events.fork[0][0], FORK2 = LV.events.fork[1][0];   // until the second fork, two worlds
@@ -365,7 +366,10 @@ function faceAt(run, s, T) {
   if (h <= 0) return FACE_DEAD;
   const pain = Math.min(4, Math.floor((100 - Math.min(100, h)) * 5 / 101));
   if (lo > 0 && T - hp[2 * lo] < 35 && h < hp[2 * lo - 1]) return pain * 8 + (hp[2 * lo - 1] - h >= 20 ? 5 : 7);
-  return pain * 8 + hash(s * 7919 + Math.floor(T / 17)) % 3;
+  // a copy is its parent for a while (same random state): the same glances
+  let k = s;
+  while (run.parentOf && run.parentOf[k] !== undefined && T < run.tracks[k].b + 35) k = run.parentOf[k];
+  return pain * 8 + hash(k * 7919 + Math.floor(T / 17)) % 3;
 }
 let faceH = 20;                                     // how tall faces are drawn right now
 function marine(p, idx, ring) {                     // a face whose chin is at p
@@ -437,7 +441,7 @@ function drawLevel(T, o = {}) {
   for (const [s, w] of live) {
     const side = s % 2 ? -1 : 1, blue = s === SURV && T >= KT && T < KT + 45;
     // two worlds in one spot are drawn a hair apart
-    const p = standee(camL, w, blue ? C.read : C.ink, faceAt(LV, s, T), twins ? side * faceH * 0.55 * (1 - ease((T - FORK1 - 1) / 8)) : 0, blue ? C.read : null);
+    const p = standee(camL, w, blue ? C.read : C.ink, faceAt(LV, s, T), twins ? side * faceH * 0.55 * (o.split ?? 1) * (1 - ease((T - FORK1 - 1) / 8)) : 0, blue ? C.read : null);
     if (o.thread && o.slab) { g.strokeStyle = C.ink; g.globalAlpha = 0.3; g.lineWidth = 1; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(SLAB.x, SLAB.y + SLAB.h * (side > 0 ? 0.56 : 0.44)); g.stroke(); g.globalAlpha = 1; }
     if (peel && PRIV[s]) {
       const list = PRIV[s];
@@ -491,7 +495,7 @@ const scenes = [
 {
   title: "One world: " + fmt(MEM.own[0][4]) + " pages",
   detail: "Each square is 4 KB of it. A tic rewrites about " + Math.round(MEM.writes_mean) + ".",
-  dur: 1e9, T: t => 1 + (t * 5) % 22, minExt: 1300,
+  dur: 1e9, T: t => Math.min(FORK1 - 12, FORK1 - 72 + t * 5), minExt: 1300,
   draw(T) {
     drawLevel(T, {slab: true});
     const w = at(LV, 0, T), p = P(camL, w[0], w[1], w[2] + 44), a = cellMid(SLAB, MARINE_PAGE);
@@ -502,8 +506,9 @@ const scenes = [
 {
   title: "fork(): nothing copied",
   detail: "Two worlds, one memory. " + MEM.fork_ms[0] + " ms.",
-  dur: 2.2, T: t => Math.min(FORK1 - 0.98, FORK1 - 12 + t * 6), minExt: 1300, river: true,
-  draw(T) { drawLevel(T, {slab: true, thread: T >= 23, noFlash: true}); }
+  dur: 3.2, T: t => Math.min(FORK1 - 0.98, FORK1 - 12 + t * 6), minExt: 1300, river: true,
+  // the copy is born on the very spot, one face on the other; then they part
+  draw(T, t) { drawLevel(T, {slab: true, thread: T >= FORK1 - 1, noFlash: true, split: ease((t - 11 / 6) / 0.7)}); }
 },
 {
   title: "A write copies one page",
