@@ -460,7 +460,8 @@ function standee(cam, w, color, idx, dx = 0, ring) {   // a pin standing on the 
   const a = P(cam, w[0], w[1], w[2]), b = P(cam, w[0], w[1], w[2] + 44), al0 = g.globalAlpha;
   a[0] += dx; b[0] += dx;
   g.globalAlpha = al0 * (w[3] ?? 1); const al = g.globalAlpha;
-  g.strokeStyle = color; g.lineWidth = 1; g.globalAlpha = al * 0.6; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); g.globalAlpha = al;
+  // the pin is neutral: only trails carry a world's colour on the level
+  g.strokeStyle = C.mute; g.lineWidth = 1; g.globalAlpha = al * 0.6; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); g.globalAlpha = al;
   marine(b, idx, ring);
   g.globalAlpha = al0;
   return b;
