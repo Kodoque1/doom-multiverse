@@ -30,7 +30,8 @@
 //                       world's ghosts (with -mvrecord or -mvdemo): whose list it
 //                       read from the shared window, how many entries that list
 //                       had, how many differ from its own, how many were drawn,
-//                       and the ghost pixels on view
+//                       the ghost pixels on view, and the wall-screen pixels on
+//                       view with whose frame they show (the twin)
 //
 
 #include <stdio.h>
@@ -100,7 +101,7 @@ int MVT_Init(const char *prefix, int trace_every)
     if (!fregions || !fframes || !fwrites || !fticks || !fcost || !freads || !fghosts)
         return 0;
     fprintf(freads, "tic,slot,addr,size,what\n");
-    fprintf(fghosts, "tic,slot,source,entries,differ,drawn,pixels\n");
+    fprintf(fghosts, "tic,slot,source,entries,differ,drawn,pixels,screen,twin\n");
     fprintf(fticks, "tic,slot,minflt,step_ns\n");
     fprintf(fcost, "tic,what,ns,detail\n");
     return 1;
@@ -272,10 +273,10 @@ void MVT_Read(int tic, int slot, const void *addr, size_t size, const char *what
         fprintf(freads, "%d,%d,%lx,%lu,%s\n", tic, slot, (unsigned long) (uintptr_t) addr, (unsigned long) size, what);
 }
 
-void MVT_Ghosts(int tic, int slot, int source, int entries, int differ, int drawn, int pixels)
+void MVT_Ghosts(int tic, int slot, int source, int entries, int differ, int drawn, int pixels, int screen, int twin)
 {
     if (fghosts)
-        fprintf(fghosts, "%d,%d,%d,%d,%d,%d,%d\n", tic, slot, source, entries, differ, drawn, pixels);
+        fprintf(fghosts, "%d,%d,%d,%d,%d,%d,%d,%d,%d\n", tic, slot, source, entries, differ, drawn, pixels, screen, twin);
 }
 
 void MVT_Close(void)

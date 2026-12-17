@@ -346,7 +346,9 @@ worlds in frame:
   lines, which Doom stamps during sight checks), then one now and then.
 - **The river** is physical memory over time: a band every world shares, and one
   thin layer per world on top. Drag it to move through the run.
-- One colour for a page a world alone owns, one bar scale throughout.
+- A page a world alone owns is in that world's colour (on the map, beside its
+  face, in the river); grey on the map: a page in several versions. One bar scale
+  throughout.
 - **Each marine is its status bar face**, picked as Doom picks it (`st_stuff.c`):
   five pain levels by that world's health at that tic, a glance left or right
   every half second, "ouch" when 20 or more health goes at once, a grimace on a
@@ -363,7 +365,11 @@ worlds in frame:
   real frames from a drawn run of the same level (same events): at tic 2,295
   timeline 0 reads timeline 3's row, 8 of the 19 entries differ (the other
   marine, 4 monsters dead there and alive here, 2 that died elsewhere, 1 that
-  wandered), 6 are in view and drawn; and the automap, whose rooms come from the
+  wandered), 6 are in view and drawn; a wall screen, from a run with screens on
+  (the bot stops to look at them, so another run: 24 timelines): at tic 2,191
+  timeline 0 stands at a wall that shows timeline 1's frame of the tic before,
+  64,000 bytes read whole from the window, 40% of its view (screens are on view in
+  31% of the frames); and the automap, whose rooms come from the
   bot's memory (a page of the world's own) and whose arrows come from the window.
   Ghosts are on view in 17% of the 16,221 frames the worlds draw.
 - **Where they differ.** Each timeline's path in its colour, and on the level,
@@ -420,7 +426,10 @@ build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multivers
 MV_SHOTS="2295:0:v,3399:4:m" build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multiverse \
     -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 3400 -mvout g01 -mvtrace g01 -mvtraceevery 100000 \
     -mvnoscreens -mvrecord g01.mp4
-python3 tools/export_stage.py maps/fd2map01.wad m01 maps/diamond.wad dia g01 > stage.json
+# and with its wall screens (another run), for one screen and the twin's frame it shows
+MV_SHOTS="2191:0:v,2190:1:v" build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multiverse \
+    -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 3400 -mvout s01 -mvtrace s01 -mvtraceevery 100000 -mvrecord s01.mp4
+python3 tools/export_stage.py maps/fd2map01.wad m01 maps/diamond.wad dia g01 s01 > stage.json
 python3 tools/doom_assets.py freedoom2.wad assets.json       # Freedoom's IWAD: the font and the faces
 python3 tools/build_underneath.py stage.json assets.json
 ```
@@ -479,10 +488,12 @@ picture.
   an exited world's last frame darkens; three seconds later the tile shrinks away.
 - **One colour per world**, everywhere: its tile's border, its ghost's tint, its
   arrow on the automap, the caption when it is the one watched. The colours are
-  Doom's own: its four marine colours (green, and the grey, brown and red its
-  translation tables make of it), then gold, blue, orange, pink, purple and tan
-  from its palette's ramps (PLAYPAL 116, 90, 64, 180, 161, 197, 216, 171, 252,
-  129); timeline n takes colour n mod 10. The explainer uses the same ones.
+  Doom's own: its marine colours (green, and the red and brown its translation
+  tables make of it), then gold, blue, orange, pink, purple and tan from its
+  palette's ramps, and its grey marine last (PLAYPAL 116, 180, 64, 161, 197, 216,
+  171, 252, 129, 90); timeline n takes colour n mod 10. The explainer uses the
+  same ones; there, grey on the memory map also means a page in several versions,
+  hence the grey marine last.
 
 Every edge, centre and zoom eases on a critically damped spring; a tile's zoom
 never lags so far that its picture stops filling it. Each tile keeps its own

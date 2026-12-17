@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """export_stage.py - everything viewer/underneath.html shows, from two traced runs.
 
-    export_stage.py LEVEL.wad LEVEL_PREFIX SMALL.wad SMALL_PREFIX [DRAWN_PREFIX] > stage.json
+    export_stage.py LEVEL.wad LEVEL_PREFIX SMALL.wad SMALL_PREFIX [DRAWN_PREFIX [SCREENS_PREFIX]] > stage.json
 
 LEVEL_PREFIX: a real-level run traced with
     -mvtrace P -mvtraceevery 35 -mvtracedense N -mvtracewrites   (and -mvcollapse TIC),
@@ -10,6 +10,9 @@ SMALL_PREFIX: the diamond run traced every tic with writes (a fork into three, a
 DRAWN_PREFIX: the level run again, drawn (-mvrecord; same events), traced for its
     ghosts (PREFIX.ghosts.csv), with MV_SHOTS frames beside it: the view in which
     the ghosts are shown and the automap (shot_TIC_SLOT_v.ppm/.txt, shot_TIC_SLOT_m.ppm)
+SCREENS_PREFIX: the level run with its wall screens (no -mvnoscreens: the bot stops
+    to look at them, so it is another run), drawn and traced, with two MV_SHOTS
+    views: a world looking at a screen, and its twin's frame of the tic before
 
 Out: the level as 3D geometry (floors of convex cells at their height, cut-away
 walls, step risers), every marine's path with its height and its health (for its face), each world's own pages
@@ -345,6 +348,21 @@ def differences(prefix, cells, mesh):
             "lines": [[*mesh["linemid"][ln], kind_of_line[ln], flat(d)] for ln, d in sorted(lines.items())]}
 
 
+def screens(prefix):
+    """A wall screen: a world looking at its twin's last frame, read from the shared window."""
+    d = os.path.dirname(os.path.abspath(prefix))
+    R = list(csv.DictReader(open(prefix + ".ghosts.csv")))
+    views = sorted((int(f.split("_")[1]), int(f.split("_")[2]), f) for f in os.listdir(d)
+                   if f.startswith("shot_") and f.endswith("_v.ppm"))
+    (t0, s0, f0), (t1, s1, f1) = views[0], views[-1]         # the twin's frame, then the view showing it
+    row = next(r for r in R if int(r["tic"]) == t1 and int(r["slot"]) == s1)
+    ev = list(csv.DictReader(open(prefix + ".events.csv")))
+    return {"tic": t1, "slot": s1, "twin": s0, "twin_tic": t0, "pixels": int(row["screen"]),
+            "frames": len(R), "with_screen": sum(1 for r in R if int(r["screen"]) > 0),
+            "timelines": 1 + sum(1 for e in ev if e["event"] == "fork"),
+            "png": png64(os.path.join(d, f1)), "twin_png": png64(os.path.join(d, f0))}
+
+
 def events(prefix):
     ev = list(csv.DictReader(open(prefix + ".events.csv")))
     out = {"fork": [], "exit": [], "death": [], "merge": []}
@@ -383,4 +401,6 @@ if __name__ == "__main__":
              "n": own[0][4], "tic1": len(W[1]) - 1}
     if len(sys.argv) > 5:
         level["drawn"] = drawn(sys.argv[5])
+    if len(sys.argv) > 6:
+        level["screen"] = screens(sys.argv[6])
     json.dump({"level": level, "small": small}, sys.stdout, separators=(",", ":"))

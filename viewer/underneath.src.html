@@ -46,13 +46,13 @@ const FACES = new Image(); FACES.src = "data:image/png;base64," + ASSETS.faces.p
 const LV = DATA.level, SM = DATA.small, MEM = LV.mem;
 const NW = Math.max(...MEM.own.map(r => r[1].length));   // the most worlds memory was sampled with
 const glc = document.getElementById("gl"), ov = document.getElementById("ov"), g = ov.getContext("2d");
-// One meaning per colour, everywhere: ink = a world; amber = a page one world
-// alone owns; blue = a read from outside; green = equal.
+// Colours: each timeline its own (WCOL), for it and for the pages it alone owns;
+// grey = a page in several versions; blue = a read from outside; green = equal.
 const C = {bg:"#0b0b0d", ink:"#ece9e4", mute:"#8d8880", own:"#f5b23a", read:"#8fb8ff", same:"#3ccf6e",
-  exit:"#c48cff", dead:"#ff5a4f", kind:["#3b3b45", "#2a2a30", "#1e1e22"], frame:"#3a3a40"};
-// Each timeline its colour, everywhere (the same as in the video): Doom's four
-// marine colours, then six from its palette's ramps.
-const WCOL = ["#5bbf4f", "#ababab", "#bf7b4b", "#cb0000", "#ebdb57", "#5353ff", "#f37317", "#ff9b9b", "#cf00cf", "#b79f87"];
+  exit:"#c48cff", versions:"#bdb7ad", dead:"#ff5a4f", kind:["#3b3b45", "#2a2a30", "#1e1e22"], frame:"#3a3a40"};
+// Each timeline its colour, everywhere (the same as in the video): Doom's marine
+// colours (green, red, brown), six from its palette's ramps, its grey marine last.
+const WCOL = ["#5bbf4f", "#cb0000", "#bf7b4b", "#ebdb57", "#5353ff", "#f37317", "#ff9b9b", "#cf00cf", "#b79f87", "#ababab"];
 const wc = s => WCOL[s % WCOL.length];
 const wrgb = s => { const h = wc(s); return [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255); };
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -395,7 +395,7 @@ function buildRiver() {
     const base = phys - own.reduce((a, b) => a + b, 0);
     c.fillStyle = "#34343b"; c.fillRect(x0, Y(base), x1 - x0, r.h - Y(base));
     let cum = base;
-    slots.forEach((s, k) => { c.fillStyle = s % 2 ? "#f5b23a" : "#b98220"; c.fillRect(x0, Y(cum + own[k]), x1 - x0, Y(cum) - Y(cum + own[k])); cum += own[k]; });
+    slots.forEach((s, k) => { c.fillStyle = wc(s); c.fillRect(x0, Y(cum + own[k]), x1 - x0, Y(cum) - Y(cum + own[k])); cum += own[k]; });
   }
 }
 function drawRiver(T, live) {
@@ -462,9 +462,9 @@ function blockPos(p, side, j, q) {
   const m = faceH * 0.5 + 3;                       // beside the face
   return [side > 0 ? p[0] + m + col * u : p[0] - m - (col + 1) * u, p[1] - 4 - rw * u - q];
 }
-function block(p, side, count, q, alpha = 1) {
+function block(p, side, count, q, alpha = 1, color = C.own) {
   const al = g.globalAlpha;
-  g.globalAlpha = al * alpha; g.fillStyle = C.own;
+  g.globalAlpha = al * alpha; g.fillStyle = color;
   for (let j = 0; j < count; j++) { const [x, y] = blockPos(p, side, j, q); g.fillRect(x, y, q, q); }
   g.globalAlpha = al;
 }
@@ -482,12 +482,13 @@ function drawLevel(T, o = {}) {
   faceH = (few ? 31 : 22) * (phone ? 0.75 : 1);
   const peel = T < FORK2, F = Math.max(0.03, rate * 0.55), flights = [];
   // the slab: which pages exist in more than one version, which were just written
-  const copied = [];
-  if (T < MEM.writes.length) { for (const s of [0, 1]) for (const e of PRIV[s] || []) if (e.d <= T) copied.push(e.pg); }
+  const copied = [], mine = {0: [], 1: []};
+  if (T < MEM.writes.length) { for (const s of [0, 1]) for (const e of PRIV[s] || []) if (e.d <= T) { copied.push(e.pg); mine[s].push(e.pg); } }
   else if (live.length > 1) { const h = row(MEM.hot, T); for (let i = 1; i < h.length; i++) copied.push(h[i]); }
   if (o.slab) {
     drawSlab(SLAB, o.dimSlab ?? 1);
-    mark(SLAB, copied, C.own);
+    if (T < MEM.writes.length) { mark(SLAB, mine[1], wc(1)); mark(SLAB, mine[0], wc(0)); }
+    else mark(SLAB, copied, C.versions);              // in several versions: no one owner
     if (T < MEM.writes.length - 1 && rate < 14 && !o.noFlash) mark(SLAB, MEM.writes[Math.max(1, Math.ceil(T))], "#ffffff", 0.5);
     text(fmt(MEM.n) + " pages: one world", SLAB.x, SLAB.y + SLAB.h + 15, {size: 11});
   }
@@ -525,28 +526,28 @@ function drawLevel(T, o = {}) {
       let landed = 0;
       for (let j = 0; j < list.length && list[j].d <= T; j++) {
         if (T - list[j].d >= F) landed = j + 1;
-        else flights.push({pg: list[j].pg, f: (T - list[j].d) / F, to: blockPos(p, side, j, q)});
+        else flights.push({pg: list[j].pg, f: (T - list[j].d) / F, to: blockPos(p, side, j, q), s});
         if (s === 0 && list[j].d > prevT && o.slab && rate < 3) {
           const cat = catOf(list[j].pg);
           if (cat && !noted.has(cat)) { noted.add(cat); notes.push({text: CAT[cat] || cat, pg: list[j].pg, born: now}); }
         }
       }
-      g.fillStyle = C.own;
+      g.fillStyle = wc(s);
       for (let j = 0; j < landed; j++) { const [x, y] = blockPos(p, side, j, q); g.fillRect(x, y, q, q); }
-    } else if (live.length > 1) block(p, side, ownOf(r, s), q, few ? 1 : 0.9);
+    } else if (live.length > 1) block(p, side, ownOf(r, s), q, few ? 1 : 0.9, wc(s));
   }
   // pages on their way from the slab to the world that wrote them
   if (o.slab) for (const fl of flights) {
     const a = cellMid(SLAB, fl.pg), e = ease(fl.f), x = lerp(a[0], fl.to[0], e), y = lerp(a[1], fl.to[1], e) - Math.sin(e * Math.PI) * 26;
-    g.strokeStyle = C.own; g.globalAlpha = 0.25; g.lineWidth = 1; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(x, y); g.stroke(); g.globalAlpha = 1;
-    const sz = lerp(Math.max(3, SLAB.c), q, e); g.fillStyle = C.own; g.fillRect(x - sz / 2, y - sz / 2, sz, sz);
+    g.strokeStyle = wc(fl.s); g.globalAlpha = 0.25; g.lineWidth = 1; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(x, y); g.stroke(); g.globalAlpha = 1;
+    const sz = lerp(Math.max(3, SLAB.c), q, e); g.fillStyle = wc(fl.s); g.fillRect(x - sz / 2, y - sz / 2, sz, sz);
   }
   // what was just copied, by name
   notes = notes.filter(n => now - n.born < 4200);
   if (o.slab) notes.forEach((n, i) => {
     const a = cellMid(SLAB, n.pg), x = SLAB.x - 12, y = SLAB.y + 12 + i * 17, al = clamp((4200 - (now - n.born)) / 600, 0, 1);
-    g.globalAlpha = al * 0.6; g.strokeStyle = C.own; g.lineWidth = 1; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(x + 4, y - 4); g.stroke();
-    g.globalAlpha = al; text(n.text, x, y, {align: "right", color: C.own, size: 12}); g.globalAlpha = 1;
+    g.globalAlpha = al * 0.6; g.strokeStyle = wc(0); g.lineWidth = 1; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(x + 4, y - 4); g.stroke();
+    g.globalAlpha = al; text(n.text, x, y, {align: "right", color: wc(0), size: 12}); g.globalAlpha = 1;
   });
   if (o.slab && hoverPage >= 0) {
     const [x, y] = cell(SLAB, hoverPage);
@@ -572,6 +573,7 @@ const DIFF_T0 = Math.round(lerp(FORK2, KT, 0.45));
 const DR = LV.drawn, EX = DR.example, NE = DR.entries;
 const img64 = b => { const i = new Image(); i.src = "data:image/png;base64," + b; return i; };
 const EXIMG = img64(EX.png), AMIMG = img64(DR.automap.png);
+const SCR = LV.screen, SCIMG = SCR && img64(SCR.png), SCTWIN = SCR && img64(SCR.twin_png);
 const GREADS = new Map();                           // tic (every 6) -> [[reader, source, differ, drawn]]
 for (const [t, r, so, d, n] of DR.reads) { if (!GREADS.has(t)) GREADS.set(t, []); GREADS.get(t).push([r, so, d, n]); }
 const readsAt = T => GREADS.get(Math.floor(T / 6) * 6) || [];
@@ -681,7 +683,7 @@ function drawStack(T, t) {
     g.strokeStyle = wc(s); g.globalAlpha = a * (k ? 0.6 : 1); g.lineWidth = k ? 1 : 1.5; g.strokeRect(lx - 1.5, ly - 1.5, Sz + 3, SLAB.rows * cs + 3); g.globalAlpha = a;
     const lit = (pg, when, col) => { if (t < when) return; const [px, py] = at2(k, pg), gr = 1 + 1.5 * (1 - ease((t - when) / 0.4));
       g.fillStyle = col; g.fillRect(px - gr, py - gr, cs + 2 * gr, cs + 2 * gr); };
-    if (RD.brain >= 0) lit(RD.brain, tBrain(k), k === 0 && t >= 4.2 ? C.own : C.read);
+    if (RD.brain >= 0) lit(RD.brain, tBrain(k), k === 0 && t >= 4.2 ? wc(SURV) : C.read);
     for (const pg of RD.mon[s] || []) lit(pg, k ? tMon(k) : tMon(1), C.read);
     const fh = faceH; faceH = k ? Sz * 0.08 : Sz * 0.12; marine([lx + faceH * 0.5, ly - 2], faceAt(LV, s, KT - 1), k ? null : C.read); faceH = fh;
     g.globalAlpha = 1;
@@ -699,7 +701,7 @@ function drawStack(T, t) {
   }
   const [fx, fy] = at2(0, 0), bottom = fy - SLAB.curve[0][1] * cs + SLAB.rows * cs;
   text(fmt(Math.min(reads, LV.events.collapse[2])) + " reads", x0, bottom + 22, {size: 12, color: C.read});
-  if (t >= 4.2) text("1 page written: " + ROOMS[0] + (phone ? " new rooms" : " rooms it had never been in"), x0, bottom + 40, {size: 12, color: C.own});
+  if (t >= 4.2) text("1 page written: " + ROOMS[0] + (phone ? " new rooms" : " rooms it had never been in"), x0, bottom + 40, {size: 12, color: wc(SURV)});
   setDetail(t < 1 ? K + " worlds. In each, every object sits at the same address." :
     t < 3.4 ? "The ancestor reads, in every world, its bot's memory, then each of its " + (NE - 1) + " monsters: " + LV.events.collapse[2] + " reads, " + MEM.collapse_ms[0] + " ms." :
     t < 5.2 ? "The monsters: " + (ROOMS[1] ? ROOMS[1] + " it had not seen die." : "every dead one, it had seen die.") + " The bot memories: " + ROOMS[0] + " rooms it had never been in, written into a page of its own." :
@@ -765,7 +767,7 @@ const scenes = [
       const gone = s === 2 && merged;
       // on the pad world 0's own pages would sit under a face: they step out, and back after the merge
       g.globalAlpha = gone ? 1 - ease((tic - 136) / 4) : s === 0 ? 1 - ease((tic - 100) / 2) + ease((tic - 139) / 3) : 1;
-      block(pos[s], s === 2 ? 1 : s === 1 ? -1 : (tic >= 139 ? 1 : -1), gone ? 31 : ownOf(r, s), 4);
+      block(pos[s], s === 2 ? 1 : s === 1 ? -1 : (tic >= 139 ? 1 : -1), gone ? 31 : ownOf(r, s), 4, 1, wc(s));
       g.globalAlpha = 1;
     }
     if (pos[0] && pos[2] && !merged && tic >= 92) {
@@ -780,7 +782,7 @@ const scenes = [
 },
 {
   title: NW + " worlds, " + MB(RMAX / 1.04),
-  detail: "One square: one page a world alone owns. As copies: " + MB(NW * MEM.n) + ".",
+  detail: "One square: one page a world alone owns, in its colour; grey on the map, a page in several versions. As copies: " + MB(NW * MEM.n) + ".",
   dur: 8, T: sweep(FORK2 - 4, DIFF_T0, 7.5), minExt: 1700, river: true,
   draw(T) { drawLevel(T, {slab: true}); }
 },
@@ -808,6 +810,37 @@ const scenes = [
     setDetail("Tic " + fmt(EX.tic) + ": timeline " + EX.slot + " reads timeline " + EX.source + "'s row of the tic before. " + NE + " entries, " + EX.differ +
       " differ: the other marine, " + EXN.deadThere + " monsters dead there and alive here, " + EXN.elsewhere + " that died elsewhere, " + EXN.moved + " that wandered. " +
       EX.drawn + " are in view: drawn as ghosts. Ghosts are on view in " + Math.round(100 * DR.with_ghosts / DR.frames) + "% of the frames the worlds draw.");
+  }
+},
+{
+  title: "A screen is a frame",
+  detail: "",
+  dur: 6, T: () => KT - 8, minExt: 1700, river: "dim", dim: 0.25, trail: () => null,
+  draw(T, t) {
+    if (!SCR) return;
+    // the world looking at the screen, and beside it its twin's frame of the tic before
+    const V = L.view, gap = phone ? 16 : 40, k = Math.min(2.2, (V.w * 0.92 - gap) / (320 * 1.6), (V.h - 110) / 240);
+    const A = {x: V.x + (V.w - 320 * k * 1.6 - gap) / 2, y: V.y + Math.max(10, (V.h - 110 - 240 * k) / 2), w: 320 * k, h: 240 * k};
+    let B = {x: A.x + A.w + gap, y: A.y + A.h * 0.2, w: 320 * k * 0.6, h: 240 * k * 0.6};
+    if (phone) {                                    // one above the other
+      const kk = Math.min(V.w * 0.9 / 320, (V.h - 150) / (240 * 1.6));
+      A.w = 320 * kk; A.h = 240 * kk; A.x = V.x + (V.w - A.w) / 2; A.y = V.y + 8;
+      B = {x: A.x + A.w * 0.4, y: A.y + A.h + 30, w: A.w * 0.6, h: A.h * 0.6};
+    }
+    drawFrame(SCIMG, A, ease(t / 0.5));
+    drawFrame(SCTWIN, B, ease((t - 0.6) / 0.5));
+    const f = ease((t - 1.2) / 0.8);
+    if (f > 0) {
+      g.strokeStyle = C.read; g.fillStyle = C.read; g.lineWidth = 1.5; g.globalAlpha = f;
+      const x0 = B.x - 4, y0 = B.y + B.h * 0.4, x1 = lerp(x0, A.x + A.w * 0.42, f), y1 = lerp(y0, A.y + A.h * 0.3, f);
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      g.beginPath(); g.arc(x1, y1, 3, 0, 7); g.fill(); g.globalAlpha = 1;
+    }
+    text("timeline " + SCR.slot + ", tic " + fmt(SCR.tic), A.x, A.y + A.h + 18, {size: 11, color: wc(SCR.slot)});
+    text("timeline " + SCR.twin + ", tic " + fmt(SCR.twin_tic), B.x, B.y + B.h + 18, {size: 11, color: wc(SCR.twin)});
+    setDetail("A wall screen shows the twin's last frame, " + fmt(320 * 200) + " bytes read whole from the shared window, every tic it is on view: here " +
+      Math.round(100 * SCR.pixels / 64000) + "% of what timeline " + SCR.slot + " sees. With screens the bot stops to look at them, so this is another run of the level (" +
+      SCR.timelines + " timelines); screens are on view in " + Math.round(100 * SCR.with_screen / SCR.frames) + "% of the frames its worlds draw.");
   }
 },
 {
@@ -843,12 +876,12 @@ const scenes = [
   dur: 4, river: "dim", dim: 0.3,
   draw(_, t) {
     const f = ease((t - 0.4) / 3), k = Math.floor(f * SM.n), copied = Math.round(f * 3894), r = row(SM.own, 60);
-    drawSlab(SLA); drawSlab(SLB); mark(SLA, Array.from({length: k}, (_, i) => i), C.own);
+    drawSlab(SLA); drawSlab(SLB); mark(SLA, Array.from({length: k}, (_, i) => i), wc(0));
     for (const S of [SLA, SLB]) if (k < SM.n) { const [x, y] = cellMid(S, k); g.strokeStyle = C.read; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 6, 0, 7); g.stroke(); }
     const fs = phone ? 11 : 13;
     text("process_vm_readv", SLA.x, SLA.y - 10, {mono: true, color: C.ink, size: fs});
     text("/proc/PID/mem", SLB.x, SLB.y - 10, {mono: true, color: C.ink, size: fs});
-    text(fmt(copied) + " pages copied", SLA.x, SLA.y + SLA.h + 18, {color: C.own, size: fs});
+    text(fmt(copied) + " pages copied", SLA.x, SLA.y + SLA.h + 18, {color: wc(0), size: fs});
     text("0 copied", SLB.x, SLB.y + SLB.h + 18, {size: fs});
     drawBar(r[3] + copied, 3 * r[4], 3);
   }

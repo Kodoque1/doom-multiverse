@@ -78,7 +78,7 @@ typedef struct
     int      screen_cols[MVD_SLOTS_MAX];   // how many pixels of screen the last frame showed
     int      doubt[MVD_SLOTS_MAX];   // its bot is hesitating (a fork may follow)
     int      ghost_of[MVD_SLOTS_MAX];   // whose ghosts its last frame showed (-1: none)
-    int      gh_tic[MVD_SLOTS_MAX], gh_n[MVD_SLOTS_MAX], gh_diff[MVD_SLOTS_MAX], gh_drawn[MVD_SLOTS_MAX], gh_px[MVD_SLOTS_MAX];   // for the trace
+    int      gh_tic[MVD_SLOTS_MAX], gh_n[MVD_SLOTS_MAX], gh_diff[MVD_SLOTS_MAX], gh_drawn[MVD_SLOTS_MAX], gh_px[MVD_SLOTS_MAX], sc_px[MVD_SLOTS_MAX], sc_of[MVD_SLOTS_MAX];   // for the trace
     fixed_t  x[MVD_SLOTS_MAX], y[MVD_SLOTS_MAX];
     angle_t  ang[MVD_SLOTS_MAX];
     uint8_t  frame[MVD_SLOTS_MAX][2][FW * FH];
@@ -142,12 +142,13 @@ static uint8_t out[OW * OH], outpal[OW * OH], ovl[FW * FH];   // the picture, an
 // Each world's colour, everywhere it appears: its tile's border, its ghost in
 // other worlds, its arrow on the automap, its name in the caption.
 #define NCOL 10
-// Doom's own: the four marine colours (green, and the grey, brown and red its
-// translation tables make of it), then six more from its palette's ramps
-// (PLAYPAL 116, 90, 64, 180, 161, 197, 216, 171, 252, 129)
+// Doom's own: its marine colours (green, and the red and brown its translation
+// tables make of it), six more from its palette's ramps, and its grey marine
+// last (grey on the explainer's memory map means a page in several versions)
+// (PLAYPAL 116, 180, 64, 161, 197, 216, 171, 252, 129, 90)
 static const uint8_t col_rgb[NCOL][3] = {
-    {91, 191, 79}, {171, 171, 171}, {191, 123, 75}, {203, 0, 0}, {235, 219, 87},
-    {83, 83, 255}, {243, 115, 23}, {255, 155, 155}, {207, 0, 207}, {183, 159, 135}};
+    {91, 191, 79}, {203, 0, 0}, {191, 123, 75}, {235, 219, 87}, {83, 83, 255},
+    {243, 115, 23}, {255, 155, 155}, {207, 0, 207}, {183, 159, 135}, {171, 171, 171}};
 static uint8_t col_ix[NCOL];        // nearest palette entries
 static int     col_ready;
 #define COLOR_OF(s) ((s) % NCOL)
@@ -410,6 +411,8 @@ static void render(int me, int tic, int map)
     D->pal[me] = palette_of(&players[0]);
     D->screen_cols[me] = screen_cols + r_ghost_pixels;     // screen, or ghost, on view
     D->gh_px[me] = r_ghost_raw;
+    D->sc_px[me] = screen_cols;
+    D->sc_of[me] = D->twin[me];
     D->buf[me] = tic & 1;
 }
 
@@ -1368,7 +1371,7 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
             if (live[s] && D->gh_tic[s] != last_gh[s] && D->want[s] == 1)
             {
                 last_gh[s] = D->gh_tic[s];
-                MVT_Ghosts(tic, s, D->ghost_of[s], D->gh_n[s], D->gh_diff[s], D->gh_drawn[s], D->gh_px[s]);
+                MVT_Ghosts(tic, s, D->ghost_of[s], D->gh_n[s], D->gh_diff[s], D->gh_drawn[s], D->gh_px[s], D->sc_px[s], D->sc_of[s]);
             }
         if (nshots > 0)
             shots_save(tic);
