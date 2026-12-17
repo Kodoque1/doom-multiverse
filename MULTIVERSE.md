@@ -376,7 +376,7 @@ python3 tools/build_underneath.py stage.json
 `-mvdemo` opens a window on one timeline and shows it as Doom: its view, its
 status bar, its automap. `-mvrecord FILE.mp4` records the same thing (through
 ffmpeg, at 1280x960) instead of opening a window. `media/highlights.mp4` is a
-33-second cut of the MAP01 run with a collapse; `media/folding.mp4`, a 30-second
+34-second cut of the MAP01 run with a collapse; `media/folding.mp4`, a 31-second
 cut of the run that folds twice. Both run with `-mvnoscreens`: ghosts instead of
 wall screens.
 
@@ -468,7 +468,7 @@ watched; a recording draws every living world.
   one, if at least 600 (2,500 for screens), gets the cut. When the followed world ends it moves to the twin, or the nearest living
   ancestor; at a collapse, to the survivor. It does not cut during a fork's
   three seconds, the two before a fold, or just after one. It opens the automap for three seconds every thirty (not during a screen
-  shot), and after each collapse.
+  shot), and for two and a half after each collapse.
   Captions name forks, deaths, exits and whose ghost is in view.
 - `-mvdirlog FILE` logs what the director showed, tic by tic, with the screen
   (or ghost) pixels on view; `tools/cut_highlights.py` cuts a reel from it: the

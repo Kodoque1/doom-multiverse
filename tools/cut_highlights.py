@@ -63,12 +63,12 @@ def main():
 
     # every collapse: the strips opening, the fold, what it inherited, its map
     for c in sorted({int(e["tic"]) for e in events if e["event"] == "collapse"}):
-        segs.append((c - 80, min(last, c + 180)))
+        segs.append((c - 80, min(last, c + 155)))
     watched = {t: w for t, w, sc, mp, px in rows}
     for e in events:
         t = int(e["tic"])
         if e["event"] == "exit" and watched.get(t) == int(e["slot"]):
-            segs.append((t - 70, min(last, t + 10)))
+            segs.append((t - 70, min(last, t + 45)))
             break
 
     merged = []

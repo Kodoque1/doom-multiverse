@@ -759,13 +759,19 @@ void MVD_Event(int tic, int kind, int slot, int other)
         case MVD_DEATH:
             D->status[slot] = ST_DEAD;
             if (slot < MVD_SLOTS_MAX) { tile[slot].how = T_DEAD; tile[slot].since = tic; }
-            if (slot == watched) say(tic, "TIMELINE %d DIED", slot, 0);
-            else if (slot == D->twin[watched]) say(tic, "TIMELINE %d DIED", slot, 0);
+            // the watched world, its twin, or the one whose ghost is on view
+            if (slot == watched || slot == D->twin[watched] || slot == shown_twin)
+                say(tic, "TIMELINE %d DIED", slot, 0);
+            if (slot == shown_twin)
+                shown_twin = -1;
             break;
         case MVD_EXIT:
             D->status[slot] = ST_EXIT;
             if (slot < MVD_SLOTS_MAX) { tile[slot].how = T_EXIT; tile[slot].since = tic; }
-            if (slot == watched || slot == D->twin[watched]) say(tic, "TIMELINE %d LEFT THE LEVEL", slot, 0);
+            if (slot == watched || slot == D->twin[watched] || slot == shown_twin)
+                say(tic, "TIMELINE %d LEFT THE LEVEL", slot, 0);
+            if (slot == shown_twin)
+                shown_twin = -1;
             break;
         case MVD_MERGE:
             D->status[slot] = ST_MERGED;
@@ -890,7 +896,7 @@ static void direct(int tic, const int *live, int nslots)
     int s, i, from = watched, best = -1, bestc = nscr ? 2500 : 600, hold = nscr ? 1200 : 300;
 
     if (watched < nslots && live[watched]
-        && (busy(tic) || (fold_tic >= 0 && tic >= fold_tic - 70) || tic < fold_done + 175 || D->doubt[watched]))
+        && (busy(tic) || (fold_tic >= 0 && tic >= fold_tic - 70) || tic < fold_done + 155 || D->doubt[watched]))
     {
         nscout = 0;
         shot_start = tic;
@@ -956,7 +962,7 @@ static void direct(int tic, const int *live, int nslots)
 static int auto_map(int tic)
 {
     // after a collapse, the survivor's map, with the rooms it now remembers
-    if (fold_done >= 0 && tic >= fold_done + 35 && tic < fold_done + 175)
+    if (fold_done >= 0 && tic >= fold_done + 35 && tic < fold_done + 120)
         return 1;
     if (busy(tic) || D->doubt[watched])
         return 0;
@@ -1207,7 +1213,11 @@ static void draw_tile(int s, int tic)
             if (fade && (int) (((unsigned) (x * 73856093u ^ y * 19349663u) >> 4) & 255) < fade)
                 continue;
             if (t->how == T_DEAD && tic >= t->since)
-                c = 80 + (((unsigned) (x / 4 * 2654435761u ^ y / 4 * 40503u ^ tic * 2246822519u)) >> 27);
+            {
+                unsigned h = (unsigned) (x / 4) * 73856093u ^ (unsigned) (y / 4) * 19349663u ^ (unsigned) tic * 83492791u;
+                h ^= h >> 15; h *= 2654435761u; h ^= h >> 13;
+                c = 80 + (h >> 27);         // static: grey snow, 4x4 grains
+            }
             else if (f && fx[x] >= 0 && fx[x] < FW && fy >= 0 && fy < FH)
             {
                 c = f[fy * FW + fx[x]];
@@ -1280,6 +1290,7 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
     // the first time a screen fills a good part of the view, say whose world it shows
     if (b >= 0 && D->screen_cols[watched] >= (nscr ? 2500 : 600)
         && (nscr ? D->twin[watched] : D->ghost_of[watched]) >= 0
+        && D->status[nscr ? D->twin[watched] : D->ghost_of[watched]] == ST_LIVE
         && (nscr ? D->twin[watched] : D->ghost_of[watched]) != shown_twin)
     {
         shown_twin = nscr ? D->twin[watched] : D->ghost_of[watched];
