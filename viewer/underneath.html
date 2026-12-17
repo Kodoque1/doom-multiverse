@@ -214,8 +214,9 @@ function at(run, s, t) {                           // where world s's marine is 
   if (k > n - 1 + 0.999) return null;
   const i = Math.min(n - 1, Math.floor(k)), j = Math.min(n - 1, i + 1);
   let f = k - Math.floor(k);
-  if (Math.abs(tr.xy[2 * j] - tr.xy[2 * i]) + Math.abs(tr.xy[2 * j + 1] - tr.xy[2 * i + 1]) > run.every * 40) f = f < 0.5 ? 0 : 1;
-  return [lerp(tr.xy[2 * i], tr.xy[2 * j], f), lerp(tr.xy[2 * i + 1], tr.xy[2 * j + 1], f), lerp(tr.z[i], tr.z[j], f)];
+  let fog = 1;                                     // a teleport: out at one end, in at the other
+  if (Math.abs(tr.xy[2 * j] - tr.xy[2 * i]) + Math.abs(tr.xy[2 * j + 1] - tr.xy[2 * i + 1]) > run.every * 40) { fog = Math.abs(f - 0.5) * 2; f = f < 0.5 ? 0 : 1; }
+  return [lerp(tr.xy[2 * i], tr.xy[2 * j], f), lerp(tr.xy[2 * i + 1], tr.xy[2 * j + 1], f), lerp(tr.z[i], tr.z[j], f), fog];
 }
 const lastOf = (run, s) => { const tr = run.tracks[s], n = tr.xy.length / 2; return [tr.xy[2 * n - 2], tr.xy[2 * n - 1], tr.z[n - 1], tr.t0 + (n - 1) * run.every]; };
 function row(rows, t) {                            // the memory sample at or before tic t
@@ -381,10 +382,12 @@ function marine(p, idx, ring) {                     // a face whose chin is at p
   g.imageSmoothingEnabled = true;
 }
 function standee(cam, w, color, idx, dx = 0, ring) {   // a pin standing on the floor, a face on top
-  const a = P(cam, w[0], w[1], w[2]), b = P(cam, w[0], w[1], w[2] + 44), al = g.globalAlpha;
+  const a = P(cam, w[0], w[1], w[2]), b = P(cam, w[0], w[1], w[2] + 44), al0 = g.globalAlpha;
   a[0] += dx; b[0] += dx;
+  g.globalAlpha = al0 * (w[3] ?? 1); const al = g.globalAlpha;
   g.strokeStyle = color; g.lineWidth = 1; g.globalAlpha = al * 0.6; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); g.globalAlpha = al;
   marine(b, idx, ring);
+  g.globalAlpha = al0;
   return b;
 }
 const BCOLS = 12;
@@ -402,7 +405,7 @@ function block(p, side, count, q, alpha = 1) {
 }
 
 // ------------------------------------------------------------------ the level at tic T
-let rate = 0, prevT = 0, notes = [], noted = new Set(), hoverPage = -1;
+let rate = 0, prevT = 0, notes = [], noted = new Set(), hoverPage = -1, emerge = {step: -1, T0: 0, seen: {}};
 function liveAt(T) { const out = []; for (const s of SLOTS) { const w = at(LV, s, T); if (w) out.push([s, w]); } return out; }
 function levelTargets(T) {
   if (T >= LV.end - 1) return GLV.pts;
@@ -438,7 +441,15 @@ function drawLevel(T, o = {}) {
   for (const [t, s] of LV.events.death) if (t <= T) { const l = lastOf(LV, s), p = P(camL, l[0], l[1], l[2] + 44); g.globalAlpha = 0.8; marine(p, FACE_DEAD); g.globalAlpha = 1; }
   // the worlds
   const twins = peel && live.length === 2;
-  for (const [s, w] of live) {
+  // a world born while this step plays comes out of its parent's face, over half a second
+  if (emerge.step !== step || T < emerge.T0) emerge = {step, T0: T, seen: {}};
+  for (let [s, w] of live) {
+    const par = LV.parentOf[s], born = LV.tracks[s].b;
+    if (par !== undefined && born > emerge.T0 && !reduce) {
+      if (!(s in emerge.seen)) emerge.seen[s] = now;
+      const e = ease((now - emerge.seen[s]) / 500), pw = at(LV, par, T);
+      if (e < 1 && pw) w = [lerp(pw[0], w[0], e), lerp(pw[1], w[1], e), lerp(pw[2], w[2], e), w[3]];
+    }
     const side = s % 2 ? -1 : 1, blue = s === SURV && T >= KT && T < KT + 45;
     // two worlds in one spot are drawn a hair apart
     const p = standee(camL, w, blue ? C.read : C.ink, faceAt(LV, s, T), twins ? side * faceH * 0.55 * (o.split ?? 1) * (1 - ease((T - FORK1 - 1) / 8)) : 0, blue ? C.read : null);
@@ -519,23 +530,38 @@ const scenes = [
 {
   title: "Same world, stored twice",
   detail: "",
-  dur: (140 - 92) / 10, river: "dim", dim: 0.4, inset: true,
+  // slow through the fork into three (tic 17), quick to the pad, slow to the merge
+  dur: 9.4, river: "dim", dim: 0.4, inset: true,
+  tic: t => t < 2.6 ? 12 + t * 4 : t < 4.1 ? lerp(22.4, 92, ease((t - 2.6) / 1.5)) : Math.min(140, 92 + (t - 4.1) * 10),
   draw(_, t) {
-    const tic = Math.min(140, 92 + t * 10), merged = tic >= 136, r = row(SM.own, tic), I = L.inset;
+    const tic = this.tic(t);
+    const merged = tic >= 136, r = row(SM.own, tic), I = L.inset;
     g.strokeStyle = C.frame; g.lineWidth = 1; g.strokeRect(I.x + .5, I.y + .5, I.w - 1, I.h - 1);
     text("a test map", I.x + 8, I.y + 16, {size: 11});
-    const pos = {};
-    for (const s of [0, 1, 2]) {
+    faceH = phone ? 24 : 31;
+    const A = faceH * 0.55, pos = {};
+    // where each face is drawn beside where its marine is: copies come out of
+    // their parent's face (one each side) and part as they walk apart; on the
+    // pad the two equal worlds stand side by side, then one slides into the other
+    const out = (tic < 17 ? 0 : ease((tic - 17) / 2.5)) * (1 - ease((tic - 24) / 20));
+    const pad = tic < 101.5 ? 0 : 1 - ease((tic - 136) / 3), aside = ease((tic - 100) / 3);
+    const dx = {0: -A * pad, 1: -A * 1.6 * out - A * 3.2 * aside, 2: A * 1.6 * out + A * pad};
+    for (const s of [2, 1, 0]) {                      // the parent drawn last, on top
       const w = at(SM, s, Math.min(tic, s === 2 ? 135.9 : 1e9)); if (!w) continue;
-      const gone = s === 2 && merged, f = gone ? ease((tic - 136) / 4) : 0;
-      faceH = phone ? 24 : 31; g.globalAlpha = 1 - f; pos[s] = standee(camS, w, C.ink, faceAt(SM, s, tic)); block(pos[s], s === 2 ? -1 : 1, gone ? 31 : ownOf(r, s), 4); g.globalAlpha = 1;
+      if (s === 2 && tic >= 139) continue;           // inside its twin now
+      pos[s] = standee(camS, w, C.ink, faceAt(SM, s, tic), dx[s]);
+      const gone = s === 2 && merged;
+      // on the pad world 0's own pages would sit under a face: they step out, and back after the merge
+      g.globalAlpha = gone ? 1 - ease((tic - 136) / 4) : s === 0 ? 1 - ease((tic - 100) / 2) + ease((tic - 139) / 3) : 1;
+      block(pos[s], s === 2 ? 1 : s === 1 ? -1 : (tic >= 139 ? 1 : -1), gone ? 31 : ownOf(r, s), 4);
+      g.globalAlpha = 1;
     }
-    if (pos[0] && pos[2] && !merged) {
+    if (pos[0] && pos[2] && !merged && tic >= 92) {
       const same = HEX(0, tic) === HEX(2, tic);
-      text(HEX(0, tic), pos[0][0] + 8, pos[0][1] + 18, {mono: true, color: same ? C.same : C.ink});
-      text(HEX(2, tic), pos[2][0] + 8, pos[2][1] + 34, {mono: true, color: same ? C.same : C.ink});
+      text(HEX(0, tic), pos[0][0], pos[0][1] + 18, {mono: true, color: same ? C.same : C.ink, align: "center"});
+      text(HEX(2, tic), pos[2][0], pos[2][1] + 34, {mono: true, color: same ? C.same : C.ink, align: "center"});
     }
-    setDetail(tic < 102 ? "Two worlds, two hashes." : !merged ? "Equal hashes from tic 102: one world, kept in two copies." : "Merged at tic 136: 31 pages back to the kernel.");
+    setDetail(tic < 17 ? "One world." : tic < 92 ? "It forks into three." : tic < 102 ? "Three worlds, three hashes." : !merged ? "Equal hashes from tic 102: one world, kept in two copies." : "Merged at tic 136: 31 pages back to the kernel.");
     drawSlab(SLAB, 0.35);
     drawBar(r[3], r[1].length * r[4], r[1].length);
   }
@@ -640,7 +666,7 @@ function frame(now) {
   rate = manual != null ? 0 : lerp(rate, Math.abs(T - prevT) / Math.max(dt, 1e-3), 0.3);
   // the camera keeps the living worlds in frame
   follow(camL, s.targets ? s.targets() : levelTargets(T), s.box === "full" ? L.full : L.view, s.minExt || 1700, dt);
-  const insetT = Math.min(140, 92 + t * 10);
+  const insetT = s.tic ? s.tic(t) : Math.min(140, 92 + t * 10);
   if (s.inset) follow(camS, [0, 1, 2].map(k => at(SM, k, insetT)).filter(Boolean), L.inset, 1500, dt, 0.9);
   const trail = s.trail ? s.trail(t) : s.T ? trailFor(T) : null, dim = s.dim || 1;
   g.clearRect(0, 0, W, H);
