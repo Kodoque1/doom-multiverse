@@ -317,6 +317,14 @@ every writable page of every universe (from `/proc/PID/pagemap`), the pages one
 universe writes each tic (by hashing them), page faults and time per tic, the
 cost of each fork and collapse, and where each object lives (the level's arrays,
 every monster and item). `-mvtracedense N` samples every tic until tic N.
+It also writes `PREFIX.reads.csv`, every read a collapse makes in a universe's
+memory and what it then writes into the survivor's, and, when the run is drawn
+(`-mvrecord` or `-mvdemo`), `PREFIX.ghosts.csv`: for each world that drew a frame,
+whose row of the shared window it read, how many entries differ from its own,
+how many were drawn as ghosts, and the ghost pixels on view.
+`MV_SHOTS="TIC:SLOT:v,TIC:SLOT:m"` saves that world's view (v) or automap (m) at
+that tic as `shot_TIC_SLOT_v.ppm`, with, for a view, the two rows its ghosts came
+from.
 
 `viewer/underneath.html` shows it on the level itself, drawn in 3D from its floor
 heights at one fixed isometric angle, with a camera that glides to keep the living
@@ -340,9 +348,27 @@ worlds in frame:
   Both come from Freedoom's IWAD (BSD-licensed art), through
   `tools/doom_assets.py`: the font becomes a TrueType font, one square per pixel
   of each letter (its dark outline left out), the faces one sprite sheet.
+- **How the worlds see each other** (three steps before the collapse). One
+  mapping is not copied on write: a `MAP_SHARED` window, the same physical pages
+  in every world. Every tic each world writes its row there, its marine and its
+  18 monsters (19 entries), and its renderer reads a sibling's row of the tic
+  before. The page shows the window row by row, who reads whom (in blue), then two
+  real frames from a drawn run of the same level (same events): at tic 2,295
+  timeline 0 reads timeline 3's row, 8 of the 19 entries differ (the other
+  marine, 4 monsters dead there and alive here, 2 that died elsewhere, 1 that
+  wandered), 6 are in view and drawn; and the automap, whose rooms come from the
+  bot's memory (a page of the world's own) and whose arrows come from the window.
+  Ghosts are on view in 17% of the 16,221 frames the worlds draw.
+- **The collapse, read by read:** the 15 address spaces stacked, the same page
+  map in each. The ancestor reads each world's bot memory (15 reads), then each of
+  the 18 monsters in the 14 others (252): 267, all at the same addresses (one page
+  for the bot memory, 8 for the monsters). The survivor had already seen every
+  monster the others killed, so nothing comes from them; the bot memories bring
+  6 rooms it had never been in, written into its one page. The other 14 exit.
 
 `tools/export_stage.py`, `tools/doom_assets.py` and `tools/build_underneath.py`
-build the page from two traced runs and Freedoom's IWAD.
+build the page from three traced runs (the test map, MAP01, and MAP01 again,
+drawn) and Freedoom's IWAD.
 
 - **A universe is ~4,000 pages.** One headless Doom can write 3,910 pages on the
   test map (15 MB) and 4,146 on MAP01.
@@ -355,12 +381,12 @@ build the page from two traced runs and Freedoom's IWAD.
 - **Equal worlds, separate pages.** On the diamond, universes 0 and 2 hash equal
   from tic 102 (the same teleporter pad, the same tic). The kernel still keeps
   both copies; the merge at the next checkpoint (tic 136) frees 31 pages.
-- **15 universes in 20.6 MB**, at most 5,270 physical pages, where 15 copies
+- **15 universes in 20.6 MB**, at most 5,269 physical pages, where 15 copies
   would take 243 MB. About 80 pages per extra universe. Just before the collapse,
-  4,059 of a universe's 4,147 pages exist once, shared by all 15; 88 differ, 56 of
+  4,062 of a universe's 4,149 pages exist once, shared by all 15; 87 differ, 56 of
   them in 15 versions.
 - **The collapse** reads 267 objects and memories at the same addresses in every
-  universe, in 13 ms (traced). Memory drops to 4,147 pages.
+  universe, in 12 ms (traced). Memory drops to 4,149 pages.
 
 **Reading can copy.** The first tracer read pages with `process_vm_readv`, the
 call the collapse uses. Since Linux 5.19 it pins what it reads, and the kernel
@@ -375,7 +401,11 @@ build/src/chocolate-doom ... -file maps/diamond.wad -warp 1 -skill 4 -multiverse
     -mvrun 400 -mvout dia -mvtrace dia -mvtraceevery 1 -mvtracewrites
 build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multiverse -mvmode tree \
     -mvmax 32 -mvrun 14000 -mvcollapse 3400 -mvout m01 -mvtrace m01 -mvtracedense 900 -mvtracewrites -mvnoscreens
-python3 tools/export_stage.py maps/fd2map01.wad m01 maps/diamond.wad dia > stage.json
+# the same MAP01 run, drawn (same events), for its ghosts and two frames
+MV_SHOTS="2295:0:v,3399:4:m" build/src/chocolate-doom ... -file maps/fd2map01.wad -warp 1 -skill 3 -multiverse \
+    -mvmode tree -mvmax 32 -mvrun 14000 -mvcollapse 3400 -mvout g01 -mvtrace g01 -mvtraceevery 100000 \
+    -mvnoscreens -mvrecord g01.mp4
+python3 tools/export_stage.py maps/fd2map01.wad m01 maps/diamond.wad dia g01 > stage.json
 python3 tools/doom_assets.py freedoom2.wad assets.json       # Freedoom's IWAD: the font and the faces
 python3 tools/build_underneath.py stage.json assets.json
 ```

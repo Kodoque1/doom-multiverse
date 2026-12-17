@@ -319,11 +319,14 @@ vissprite_t	overflowsprite;
 
 // multiverse: a ghost is drawn as fuzz, and its pixels on view are counted
 int r_ghost_pixels;
+int r_ghost_raw;                // the same, every pixel counting one (for the trace)
 
 static void R_DrawGhostColumn (void)
 {
     // counted for the director, a ghost near the middle of the view weighing
     // up to four times one at its edge
+    if (dc_yh >= dc_yl)
+	r_ghost_raw += dc_yh - dc_yl + 1;
     if (dc_yh >= dc_yl)
 	r_ghost_pixels += (dc_yh - dc_yl + 1)
 	    * (4 * (viewwidth / 2) - 3 * abs(dc_x - viewwidth / 2)) / (4 * (viewwidth / 2));

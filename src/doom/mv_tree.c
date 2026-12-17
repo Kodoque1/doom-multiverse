@@ -588,6 +588,7 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
         memset(mind[s], 0, NAV_MAXSEC);
         if (nav_mode && mv_peek(S->s[s].pid, Nav_Visited(), mind[s], NAV_MAXSEC) == 0)
         {
+            MVT_Read(tic, s, Nav_Visited(), NAV_MAXSEC, "brain");
             int k;
             for (k = 0; k < NAV_MAXSEC; k++)
                 known[s] += mind[s][k] != 0;
@@ -617,9 +618,11 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
             if (live[s] && s != best)
             {
                 any |= mv_dead_in(S->s[s].pid, m);
+                MVT_Read(tic, s, m, sizeof(mobj_t), "monster");
                 reads++;
             }
         mine = mv_dead_in(S->s[best].pid, m);
+        MVT_Read(tic, best, m, sizeof(mobj_t), "monster");
         best_dead += mine;
         if (mine && fev)    // already dead in the survivor (position as the ancestor has it)
             fprintf(fev, "%d,collapse_had,%d,%d,%d\n", tic, best, m->x >> FRACBITS, m->y >> FRACBITS);
@@ -645,6 +648,15 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
     S->s[best].cmd = CMD_COLLAPSE;
     sem_post(&S->s[best].go);
     sem_wait(&S->done);
+    // what the survivor wrote into its own memory: the monsters it now knows dead,
+    // and its bot's memory of the rooms, if it learnt any
+    {
+        int k;
+        for (k = 0; k < S->ncollapse; k++)
+            MVT_Read(tic, best, (const void *) S->collapse_addr[k], sizeof(mobj_t), "write_monster");
+        if (nav_mode && S->inherited > 0)
+            MVT_Read(tic, best, Nav_Visited(), NAV_MAXSEC, "write_brain");
+    }
 
     for (s = 0; s < nslots; s++)
         if (live[s] && s != best)
@@ -659,6 +671,7 @@ static int mv_collapse(int nslots, int *live, int tic, FILE *fev)
     for (s = 0; s < S->collapsed; s++)
         if (fev) fprintf(fev, "%d,collapse_kill,%d,%d,%d\n", tic, best, S->collapse_x[s], S->collapse_y[s]);
     if (fev) fprintf(fev, "%d,collapse_reads,%d,%d,%d\n", tic, best, reads, n + 1);
+    if (fev) fprintf(fev, "%d,collapse_rooms,%d,%d,%d\n", tic, best, S->inherited, S->collapsed);
     printf("collapse at tic %d: %d universes into timeline %d (%d memory reads). It had killed %d of "
            "%d monsters; the union of all universes, %d; the collapse killed %d more. "
            "It inherited the memory of %d rooms it had never been in.\n",

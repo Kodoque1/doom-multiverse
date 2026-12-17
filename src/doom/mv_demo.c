@@ -58,6 +58,7 @@
 #include "z_zone.h"
 #include "doomkeys.h"
 #include "mv_nav.h"
+#include "mv_trace.h"
 #include "mv_demo.h"
 
 #define FW SCREENWIDTH
@@ -77,6 +78,7 @@ typedef struct
     int      screen_cols[MVD_SLOTS_MAX];   // how many pixels of screen the last frame showed
     int      doubt[MVD_SLOTS_MAX];   // its bot is hesitating (a fork may follow)
     int      ghost_of[MVD_SLOTS_MAX];   // whose ghosts its last frame showed (-1: none)
+    int      gh_tic[MVD_SLOTS_MAX], gh_n[MVD_SLOTS_MAX], gh_diff[MVD_SLOTS_MAX], gh_drawn[MVD_SLOTS_MAX], gh_px[MVD_SLOTS_MAX];   // for the trace
     fixed_t  x[MVD_SLOTS_MAX], y[MVD_SLOTS_MAX];
     angle_t  ang[MVD_SLOTS_MAX];
     uint8_t  frame[MVD_SLOTS_MAX][2][FW * FH];
@@ -381,7 +383,10 @@ static void render(int me, int tic, int map)
     }
     screen_cols = 0;
     r_ghost_pixels = 0;
+    r_ghost_raw = 0;
     ghost_tic = tic;
+    D->gh_tic[me] = tic;
+    D->gh_n[me] = D->gh_diff[me] = D->gh_drawn[me] = 0;
     if (map)
     {
         if (!automapactive)
@@ -401,6 +406,7 @@ static void render(int me, int tic, int map)
     memcpy(D->frame[me][tic & 1], I_VideoBuffer, FW * FH);
     D->pal[me] = palette_of(&players[0]);
     D->screen_cols[me] = screen_cols + r_ghost_pixels;     // screen, or ghost, on view
+    D->gh_px[me] = r_ghost_raw;
     D->buf[me] = tic & 1;
 }
 
@@ -511,6 +517,7 @@ void MVD_AddGhosts(void)
     theirs = D->gh[t][b];
     nm = D->ngh[me][b];
     nt = D->ngh[t][b];
+    D->gh_n[me] = nt;
     for (i = 0; i < nt; i++)
     {
         struct ghost_s *g = &theirs[i];
@@ -522,6 +529,7 @@ void MVD_AddGhosts(void)
         if (j < nm && mine[j].alive == g->alive
             && abs(mine[j].x - g->x) < 8 * FRACUNIT && abs(mine[j].y - g->y) < 8 * FRACUNIT)
             continue;                   // the same here: nothing to see
+        D->gh_diff[me]++;
         if (P_AproxDistance(g->x - viewx, g->y - viewy) < 64 * FRACUNIT)
             continue;                   // standing in the camera: a blur, not a ghost
         memset(&fake, 0, sizeof(fake));
@@ -534,7 +542,10 @@ void MVD_AddGhosts(void)
         fake.flags = MF_SHADOW;
         R_ProjectSprite(&fake);
         if (vissprite_p != before)
+        {
             vissprite_p[-1].ghost = 1 + COLOR_OF(t);        // in its own world's colour
+            D->gh_drawn[me]++;
+        }
     }
 }
 
@@ -994,6 +1005,73 @@ static void keys(const int *live, int nslots)
     }
 }
 
+// MV_SHOTS="tic:slot:v,tic:slot:m,...": that world draws its view (v) or its
+// automap (m) at that tic, saved as shot_TIC_SLOT_v.ppm (for the explainer)
+static struct { int tic, slot, map; } shots[64];
+static int nshots = -1;
+
+static void shots_parse(void)
+{
+    const char *e = getenv("MV_SHOTS");
+    nshots = 0;
+    while (e && *e && nshots < 64)
+    {
+        char k = 'v';
+        if (sscanf(e, "%d:%d:%c", &shots[nshots].tic, &shots[nshots].slot, &k) >= 2)
+        {
+            shots[nshots].map = k == 'm';
+            nshots++;
+        }
+        e = strchr(e, ',');
+        if (e)
+            e++;
+    }
+}
+
+static void shots_save(int tic)
+{
+    int i;
+    for (i = 0; i < nshots; i++)
+        if (shots[i].tic == tic && D->buf[shots[i].slot] >= 0)
+        {
+            int s = shots[i].slot, k;
+            const byte *pal = (const byte *) W_CacheLumpName("PLAYPAL", PU_CACHE) + D->pal[s] * 768;
+            const byte *f = D->frame[s][D->buf[s]];
+            char name[64];
+            FILE *o;
+            M_snprintf(name, sizeof(name), "shot_%d_%d_%c.ppm", tic, s, shots[i].map ? 'm' : 'v');
+            o = fopen(name, "wb");
+            if (!o)
+                continue;
+            fprintf(o, "P6\n%d %d\n255\n", FW, FH);
+            for (k = 0; k < FW * FH; k++)
+                fwrite(pal + 3 * f[k], 1, 3, o);
+            fclose(o);
+            if (!shots[i].map)
+            {
+                // the two lists its ghosts came from: its own and its sibling's, of the tic before
+                int b = (D->gh_tic[s] - 1) & 1, t = D->ghost_of[s], w, j;
+                M_snprintf(name, sizeof(name), "shot_%d_%d_v.txt", tic, s);
+                o = fopen(name, "w");
+                if (!o)
+                    continue;
+                fprintf(o, "source %d entries %d differ %d drawn %d pixels %d\n", t, D->gh_n[s], D->gh_diff[s], D->gh_drawn[s], D->gh_px[s]);
+                for (w = 0; w < 2; w++)
+                {
+                    int who = w ? t : s;
+                    if (who < 0)
+                        break;
+                    for (j = 0; j < D->ngh[who][b]; j++)
+                    {
+                        struct ghost_s *g = &D->gh[who][b][j];
+                        fprintf(o, "%s %d %d %d %d %d\n", w ? "theirs" : "mine", g->id, g->type, g->alive, g->x >> FRACBITS, g->y >> FRACBITS);
+                    }
+                }
+                fclose(o);
+            }
+        }
+}
+
 int MVD_BeforeTic(int tic, const int *live, int nslots)
 {
     int s, t, map;
@@ -1025,6 +1103,11 @@ int MVD_BeforeTic(int tic, const int *live, int nslots)
     for (s = 0; s < nscout; s++)
         if (!D->want[scout[s]])
             D->want[scout[s]] = 1;  // a scout: draw one frame, so we know what it sees
+    if (nshots < 0)
+        shots_parse();
+    for (s = 0; s < nshots; s++)
+        if (shots[s].tic == tic && shots[s].slot < nslots && live[shots[s].slot])
+            D->want[shots[s].slot] = shots[s].map ? 2 : 1;
     return 1;
 }
 
@@ -1272,6 +1355,21 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
 
     if (!on)
         return;
+    if (!epilogue)
+    {
+        // the ghost path of every world that drew this tic, for the trace
+        // (a world stamps Doom's own gametic, not the coordinator's tic: a new
+        // stamp is a new frame)
+        static int last_gh[MVD_SLOTS_MAX];
+        for (s = 0; s < nslots && s < MVD_SLOTS_MAX; s++)
+            if (live[s] && D->gh_tic[s] != last_gh[s] && D->want[s] == 1)
+            {
+                last_gh[s] = D->gh_tic[s];
+                MVT_Ghosts(tic, s, D->ghost_of[s], D->gh_n[s], D->gh_diff[s], D->gh_drawn[s], D->gh_px[s]);
+            }
+        if (nshots > 0)
+            shots_save(tic);
+    }
     for (s = 0; s < nslots; s++)
         n += live[s];
     if (epilogue)

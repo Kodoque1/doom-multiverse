@@ -23,6 +23,14 @@
 //                       tic took
 //   PREFIX.cost.csv     tic,what,ns,detail: the coordinator's fork, merge and
 //                       collapse operations, timed
+//   PREFIX.reads.csv    tic,slot,addr,size,what: every read a collapse makes in a
+//                       universe's memory (process_vm_readv), and what it then
+//                       writes into the survivor's
+//   PREFIX.ghosts.csv   tic,slot,source,entries,differ,drawn,pixels: each drawn
+//                       world's ghosts (with -mvrecord or -mvdemo): whose list it
+//                       read from the shared window, how many entries that list
+//                       had, how many differ from its own, how many were drawn,
+//                       and the ghost pixels on view
 //
 
 #include <stdio.h>
@@ -38,7 +46,7 @@
 
 static struct { uintptr_t a, b; char name[64]; } reg[MVT_MAXREG];
 static int      nreg, npages, every = 35, dense_until;
-static FILE    *fregions, *fframes, *fwrites, *fticks, *fcost;
+static FILE    *fregions, *fframes, *fwrites, *fticks, *fcost, *freads, *fghosts;
 static uint32_t *frames;            // npages, scratch
 static uint64_t *hashes;            // npages: slot 0's page hashes after the last tic
 static int      hashes_ok;
@@ -85,8 +93,14 @@ int MVT_Init(const char *prefix, int trace_every)
     fticks = fopen(path, "w");
     snprintf(path, sizeof(path), "%s.cost.csv", prefix);
     fcost = fopen(path, "w");
-    if (!fregions || !fframes || !fwrites || !fticks || !fcost)
+    snprintf(path, sizeof(path), "%s.reads.csv", prefix);
+    freads = fopen(path, "w");
+    snprintf(path, sizeof(path), "%s.ghosts.csv", prefix);
+    fghosts = fopen(path, "w");
+    if (!fregions || !fframes || !fwrites || !fticks || !fcost || !freads || !fghosts)
         return 0;
+    fprintf(freads, "tic,slot,addr,size,what\n");
+    fprintf(fghosts, "tic,slot,source,entries,differ,drawn,pixels\n");
     fprintf(fticks, "tic,slot,minflt,step_ns\n");
     fprintf(fcost, "tic,what,ns,detail\n");
     return 1;
@@ -252,8 +266,23 @@ void MVT_Cost(int tic, const char *what, long ns, int detail)
         fprintf(fcost, "%d,%s,%ld,%d\n", tic, what, ns, detail);
 }
 
+void MVT_Read(int tic, int slot, const void *addr, size_t size, const char *what)
+{
+    if (freads)
+        fprintf(freads, "%d,%d,%lx,%lu,%s\n", tic, slot, (unsigned long) (uintptr_t) addr, (unsigned long) size, what);
+}
+
+void MVT_Ghosts(int tic, int slot, int source, int entries, int differ, int drawn, int pixels)
+{
+    if (fghosts)
+        fprintf(fghosts, "%d,%d,%d,%d,%d,%d,%d\n", tic, slot, source, entries, differ, drawn, pixels);
+}
+
 void MVT_Close(void)
 {
+    if (freads) fclose(freads);
+    if (fghosts) fclose(fghosts);
+    freads = fghosts = NULL;
     if (fregions) fclose(fregions);
     if (fframes) fclose(fframes);
     if (fwrites) fclose(fwrites);

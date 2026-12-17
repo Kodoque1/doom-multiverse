@@ -17,6 +17,8 @@ void MVT_Frames(int tic, int n, const int *slots, const pid_t *pids);
 void MVT_Writes(int tic, pid_t pid);
 void MVT_Tick(int tic, int slot, long minflt, long step_ns);
 void MVT_Cost(int tic, const char *what, long ns, int detail);
+void MVT_Read(int tic, int slot, const void *addr, size_t size, const char *what);
+void MVT_Ghosts(int tic, int slot, int source, int entries, int differ, int drawn, int pixels);
 void MVT_Close(void);
 
 #endif

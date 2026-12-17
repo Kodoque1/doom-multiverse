@@ -55,6 +55,7 @@ void R_InitSprites(const char **namelist);
 void R_ClearSprites (void);
 
 extern int		r_ghost_pixels;
+extern int		r_ghost_raw;
 void R_ProjectSprite (mobj_t* thing);
 void R_DrawMasked (void);
 

@@ -421,7 +421,7 @@ function drawLevel(T, o = {}) {
   if (T < MEM.writes.length) { for (const s of [0, 1]) for (const e of PRIV[s] || []) if (e.d <= T) copied.push(e.pg); }
   else if (live.length > 1) { const h = row(MEM.hot, T); for (let i = 1; i < h.length; i++) copied.push(h[i]); }
   if (o.slab) {
-    drawSlab(SLAB);
+    drawSlab(SLAB, o.dimSlab ?? 1);
     mark(SLAB, copied, C.own);
     if (T < MEM.writes.length - 1 && rate < 14 && !o.noFlash) mark(SLAB, MEM.writes[Math.max(1, Math.ceil(T))], "#ffffff", 0.5);
     text(fmt(MEM.n) + " pages: one world", SLAB.x, SLAB.y + SLAB.h + 15, {size: 11});
@@ -495,6 +495,150 @@ const trailFor = T => ({T, window: 420, fade: true, alpha: 0.5, width: 1.5});
 const HEX = (s, t) => (SM.hash[s] || [])[Math.floor(t)] || "";
 let T = 0, manual = null;
 const sweep = (a, b, secs) => t => lerp(a, b, ease(t / secs));
+
+// ------------------------------------------------------------------ how the worlds see each other
+// One mapping is not copied on write: MAP_SHARED, the same pages in every world.
+// Every tic each world writes its row there: its marine and every monster. A
+// world's renderer reads its sibling's row of the tic before and draws, as
+// ghosts, the entries that differ from its own. (A drawn run of the same level,
+// same events: PREFIX.ghosts.csv, and two of its frames.)
+const DR = LV.drawn, EX = DR.example, NE = DR.entries;
+const img64 = b => { const i = new Image(); i.src = "data:image/png;base64," + b; return i; };
+const EXIMG = img64(EX.png), AMIMG = img64(DR.automap.png);
+const GREADS = new Map();                           // tic (every 6) -> [[reader, source, differ, drawn]]
+for (const [t, r, so, d, n] of DR.reads) { if (!GREADS.has(t)) GREADS.set(t, []); GREADS.get(t).push([r, so, d, n]); }
+const readsAt = T => GREADS.get(Math.floor(T / 6) * 6) || [];
+const WROWS = SLOTS.length;
+function winBox() {                                 // under the page grid
+  const y = SLAB.y + SLAB.h + (phone ? 34 : 48), h = Math.min(SLAB.w * 0.72, L.bar.y - 46 - y);
+  return {x: SLAB.x, y, w: SLAB.w, h: Math.max(60, h)};
+}
+// the shared window: one row per world (its face, then its 19 entries)
+function drawWindow(T, o = {}) {
+  const B = winBox(), rh = B.h / WROWS, lab = rh * 1.6, cw = (B.w - lab) / NE, al0 = o.alpha ?? 1;
+  g.fillStyle = "rgba(11,11,13,0.82)"; g.fillRect(B.x - 6, B.y - 6, B.w + 12, B.h + 12);
+  text("shared window", B.x, B.y - 10, {size: 11, color: C.ink});
+  const rowY = s => B.y + SLOTS.indexOf(s) * rh;
+  const alive = new Set(liveAt(T).map(l => l[0]));
+  for (const s of SLOTS) {
+    const y = rowY(s), on = alive.has(s), hi = !o.only || o.only.includes(s);
+    g.globalAlpha = al0 * (on ? (hi ? 1 : 0.25) : 0.08);
+    const fh = faceH; faceH = rh * 1.15; if (on) marine([B.x + rh * 0.6, y + rh * 1.05], faceAt(LV, s, T)); faceH = fh;
+    for (let k = 0; k < NE; k++) { g.fillStyle = k === 0 ? C.ink : C.kind[0]; g.fillRect(B.x + lab + k * cw, y + rh * 0.2, Math.max(1, cw - 1), Math.max(1, rh * 0.6)); }
+  }
+  g.globalAlpha = al0;
+  // who reads whom: blue, the colour of a read from outside
+  if (o.reads !== false) for (const [r, so, d, n] of readsAt(T)) {
+    if (!alive.has(r) || !alive.has(so) || (o.only && !o.only.includes(r))) continue;
+    const ya = rowY(so) + rh / 2, yb = rowY(r) + rh / 2, x = B.x + B.w + 4, bend = 8 + Math.abs(yb - ya) * 0.25;
+    g.strokeStyle = C.read; g.lineWidth = 1; g.globalAlpha = al0 * (n > 0 ? 0.9 : 0.35);
+    g.beginPath(); g.moveTo(x, ya); g.bezierCurveTo(x + bend, ya, x + bend, yb, x, yb); g.stroke();
+  }
+  g.globalAlpha = 1;
+  if (!phone) text("MAP_SHARED", B.x, B.y + B.h + 18, {size: 11});
+  return B;
+}
+// on the level: a line from each world whose ghost is drawn to the world that draws it
+function ghostLines(T) {
+  const P0 = {};
+  for (const [s, w] of liveAt(T)) P0[s] = P(camL, w[0], w[1], w[2] + 44);
+  g.strokeStyle = C.read; g.lineWidth = 1.2; g.globalAlpha = 0.7;
+  for (const [r, so, d, n] of readsAt(T)) if (n > 0 && P0[r] && P0[so]) { g.beginPath(); g.moveTo(P0[so][0], P0[so][1] - faceH / 2); g.lineTo(P0[r][0], P0[r][1] - faceH / 2); g.stroke(); }
+  g.globalAlpha = 1;
+}
+// a real frame, at Doom's own proportions (pixels 1.2 times as tall as wide)
+function frameBox() {
+  const V = L.view, k = Math.min(2.4, V.w * 0.86 / 320, (V.h - 120) / 240);
+  return {x: V.x + (V.w - 320 * k) / 2, y: V.y + Math.max(10, (V.h - 120 - 240 * k) / 2), w: 320 * k, h: 240 * k};
+}
+function drawFrame(im, B, alpha = 1) {
+  g.globalAlpha = alpha; g.fillStyle = C.bg; g.fillRect(B.x - 4, B.y - 4, B.w + 8, B.h + 8);
+  if (im.complete) { g.imageSmoothingEnabled = false; g.drawImage(im, B.x, B.y, B.w, B.h); g.imageSmoothingEnabled = true; }
+  g.strokeStyle = C.frame; g.lineWidth = 1; g.strokeRect(B.x - .5, B.y - .5, B.w + 1, B.h + 1); g.globalAlpha = 1;
+}
+// the two rows a ghost is made from: this world's and its sibling's
+const EXN = (() => { const r = EX.rows, n = f => r.filter(f).length;
+  return {marine: n(x => x[0] === 0 && x[3]), deadThere: n(x => x[0] === 1 && x[3] && x[1] === 1 && x[2] === 0),
+          elsewhere: n(x => x[0] === 1 && x[3] && x[1] === 0 && x[2] === 0), moved: n(x => x[0] === 1 && x[3] && x[1] === 1 && x[2] === 1)}; })();
+function drawRows(B, f) {
+  const cw = Math.min(26, B.w / NE), x0 = B.x + (B.w - cw * NE) / 2, y0 = B.y + B.h + (phone ? 40 : 30), gap = phone ? 40 : 34, q = cw * 0.62;
+  // labels to the left; on a phone, above each row
+  const lx = phone ? x0 : x0 - 8, la = phone ? "left" : "right", ly = phone ? -5 : q * 0.8;
+  text("timeline " + EX.slot + ", its own", lx, y0 + ly, {align: la, size: 11, color: C.ink});
+  text("timeline " + EX.source + ", read", lx, y0 + gap + ly, {align: la, size: 11, color: C.read});
+  EX.rows.forEach(([kind, here, there, differs], k) => {
+    const x = x0 + k * cw + (cw - q) / 2, lit = ease(f * NE * 1.2 - k);
+    for (const [y, a, col] of [[y0, here, C.ink], [y0 + gap, there, C.read]]) {
+      g.strokeStyle = col; g.fillStyle = col; g.lineWidth = 1.2; g.globalAlpha = differs ? 1 : 0.35;
+      if (kind === 0) { g.beginPath(); g.arc(x + q / 2, y + q / 2, q / 2, 0, 7); a ? g.fill() : g.stroke(); }   // the marine
+      else if (a) g.fillRect(x, y, q, q); else g.strokeRect(x + .5, y + .5, q - 1, q - 1);                      // alive: filled; dead: outline
+    }
+    if (differs && lit > 0) { g.globalAlpha = lit; g.strokeStyle = C.read; g.beginPath(); g.moveTo(x + q / 2, y0 + gap - 2); g.lineTo(x + q / 2, y0 + q + 2); g.stroke(); }
+  });
+  g.globalAlpha = 1;
+  text(phone ? "filled: alive · outline: dead" : "filled: alive · outline: dead · round: the marine", x0, y0 + gap + q + 20, {size: 11});
+}
+// ------------------------------------------------------------------ the collapse, read by read (PREFIX.reads.csv)
+// Every world's memory holds the same objects at the same addresses. The ancestor
+// reads, in each world, its bot's memory and each monster; the survivor writes
+// what it learnt into its own pages; the others exit.
+const RD = {brain: -1, mon: {}, wrote: []};
+for (const [s, pg, w] of MEM.reads) {
+  if (w === 0) RD.brain = pg;
+  else if (w === 1) (RD.mon[s] = RD.mon[s] || []).push(pg);
+  else RD.wrote.push(pg);
+}
+const BRAIN_PAGE = RD.brain;
+const ROOMS = LV.events.rooms || [0, 0];
+function drawStack(T, t) {
+  const V = L.view, ws = [SURV, ...GONE], K = ws.length;
+  const Sz = Math.min(V.w * 0.34, (V.h - 60) * 0.55, 250), dx = Sz * 0.075, dy = -Sz * 0.05;
+  const spread = ease(t / 0.8), cs = Math.max(2, Sz / SLAB.cols);
+  const x0 = V.x + (V.w - (Sz + (K - 1) * dx)) / 2, y0 = V.y + (V.h - 40 - Sz + (K - 1) * dy) / 2 - (K - 1) * dy;
+  const at2 = (k, i) => { const fall = k ? ease((t - 5.2 - k * 0.04) / 1.1) : 0;
+    return [x0 + k * dx * spread + SLAB.curve[i][0] * cs, y0 + k * dy * spread + fall * 70 + SLAB.curve[i][1] * cs, 1 - fall]; };
+  // when each read happens: the bot memories first, then the monsters, world by world
+  const tBrain = k => 1.0 + k * 0.04, tMon = k => 1.8 + k * 0.13;
+  let reads = 0;
+  for (let k = 0; k < K; k++) {
+    if (t >= tBrain(k)) reads++;
+    if (k > 0 && t >= tMon(k)) reads += (RD.mon[ws[k]] || []).length ? 18 : 0;
+  }
+  for (let k = K - 1; k >= 0; k--) {
+    const s = ws[k], [x, y, a] = at2(k, 0), lx = x - SLAB.curve[0][0] * cs, ly = y - SLAB.curve[0][1] * cs;
+    if (a <= 0.01) continue;
+    g.globalAlpha = a;
+    g.fillStyle = "rgba(11,11,13,0.96)"; g.fillRect(lx - 2, ly - 2, Sz + 4, SLAB.rows * cs + 4);
+    g.globalAlpha = a * (k ? 0.55 : 1); g.drawImage(SLAB.cv, lx, ly, Sz, SLAB.rows * cs); g.globalAlpha = a;     // its own pages, the same map in every world
+    g.strokeStyle = k ? C.frame : C.ink; g.lineWidth = 1; g.strokeRect(lx - 1.5, ly - 1.5, Sz + 3, SLAB.rows * cs + 3);
+    const lit = (pg, when, col) => { if (t < when) return; const [px, py] = at2(k, pg), gr = 1 + 1.5 * (1 - ease((t - when) / 0.4));
+      g.fillStyle = col; g.fillRect(px - gr, py - gr, cs + 2 * gr, cs + 2 * gr); };
+    if (RD.brain >= 0) lit(RD.brain, tBrain(k), k === 0 && t >= 4.2 ? C.own : C.read);
+    for (const pg of RD.mon[s] || []) lit(pg, k ? tMon(k) : tMon(1), C.read);
+    const fh = faceH; faceH = k ? Sz * 0.08 : Sz * 0.12; marine([lx + faceH * 0.5, ly - 2], faceAt(LV, s, KT - 1), k ? null : C.read); faceH = fh;
+    g.globalAlpha = 1;
+  }
+  // the bot memories flow into the survivor's
+  if (RD.brain >= 0 && t >= 3.4 && t < 5.4) {
+    const f = ease((t - 3.4) / 0.8), [bx, by] = at2(0, RD.brain);
+    g.strokeStyle = C.read; g.lineWidth = 1;
+    for (let k = 1; k < K; k++) { const [px, py, a] = at2(k, RD.brain), fade = a * (1 - ease((t - 4.6) / 0.6));
+      g.globalAlpha = 0.35 * fade; g.beginPath(); g.moveTo(px + cs / 2, py + cs / 2); g.lineTo(lerp(px, bx, f) + cs / 2, lerp(py, by, f) + cs / 2); g.stroke();
+      // a pulse: what this world remembers, on its way to the survivor
+      const u = clamp((t - 3.4 - k * 0.03) / 0.9, 0, 1);
+      if (u > 0 && u < 1) { g.globalAlpha = fade; g.fillStyle = C.read; g.beginPath(); g.arc(lerp(px, bx, ease(u)) + cs / 2, lerp(py, by, ease(u)) + cs / 2, 2.5, 0, 7); g.fill(); } }
+    g.globalAlpha = 1;
+  }
+  const [fx, fy] = at2(0, 0), bottom = fy - SLAB.curve[0][1] * cs + SLAB.rows * cs;
+  text(fmt(Math.min(reads, LV.events.collapse[2])) + " reads", x0, bottom + 22, {size: 12, color: C.read});
+  if (t >= 4.2) text("1 page written: " + ROOMS[0] + (phone ? " new rooms" : " rooms it had never been in"), x0, bottom + 40, {size: 12, color: C.own});
+  setDetail(t < 1 ? K + " worlds. In each, every object sits at the same address." :
+    t < 3.4 ? "The ancestor reads, in every world, its bot's memory, then each of its " + (NE - 1) + " monsters: " + LV.events.collapse[2] + " reads, " + MEM.collapse_ms[0] + " ms." :
+    t < 5.2 ? "The monsters: " + (ROOMS[1] ? ROOMS[1] + " it had not seen die." : "every dead one, it had seen die.") + " The bot memories: " + ROOMS[0] + " rooms it had never been in, written into a page of its own." :
+    "The other " + (K - 1) + " exit. Their own pages go back to the kernel.");
+  const r = row(MEM.own, T); drawBar(r[3], r[1].length * r[4], r[1].length);
+}
+
 const scenes = [
 {
   title: "The multiverse, from underneath",
@@ -569,14 +713,55 @@ const scenes = [
 {
   title: NW + " worlds, " + MB(RMAX / 1.04),
   detail: "One square: one page a world alone owns. As copies: " + MB(NW * MEM.n) + ".",
-  dur: 8, T: sweep(FORK2 - 4, KT - 10, 7.5), minExt: 1700, river: true,
+  dur: 8, T: sweep(FORK2 - 4, KT - 66, 7.5), minExt: 1700, river: true,
   draw(T) { drawLevel(T, {slab: true}); }
 },
 {
+  title: "One window, shared",
+  detail: "Not copied on write: the same pages in every world. Every tic each world writes its marine and its " + (NE - 1) + " monsters there, and reads a sibling's row.",
+  dur: 7, T: t => KT - 66 + t * 8, minExt: 1700, river: true,
+  draw(T) { drawLevel(T, {slab: true, dimSlab: 0.3}); ghostLines(T); drawWindow(T); }
+},
+{
+  title: "A ghost is a difference",
+  detail: "",
+  dur: 6, T: () => KT - 14, minExt: 1700, river: "dim", dim: 0.25, trail: () => null,
+  draw(T, t) {
+    const B = frameBox();
+    drawFrame(EXIMG, B, ease(t / 0.5));
+    drawRows(B, clamp((t - 0.8) / 2.5, 0, 1));
+    if (!phone) drawWindow(T, {only: [EX.slot, EX.source], reads: false, alpha: 0.9});
+    setDetail("Tic " + fmt(EX.tic) + ": timeline " + EX.slot + " reads timeline " + EX.source + "'s row of the tic before. " + NE + " entries, " + EX.differ +
+      " differ: the other marine, " + EXN.deadThere + " monsters dead there and alive here, " + EXN.elsewhere + " that died elsewhere, " + EXN.moved + " that wandered. " +
+      EX.drawn + " are in view: drawn as ghosts. Ghosts are on view in " + Math.round(100 * DR.with_ghosts / DR.frames) + "% of the frames the worlds draw.");
+  }
+},
+{
+  title: "The automap",
+  detail: "Rooms: what its bot remembers, a page of its own. Arrows: the other marines, from the shared window.",
+  dur: 6, T: () => KT - 1, minExt: 1700, river: "dim", dim: 0.25, trail: () => null,
+  draw(T, t) {
+    const B = frameBox(), f = ease(t / 0.5);
+    drawFrame(AMIMG, B, f);
+    if (phone) { text("tic " + fmt(DR.automap.tic) + ", timeline " + DR.automap.slot, B.x, B.y + B.h + 18, {size: 11}); return; }
+    drawSlab(SLAB, 0.5);
+    const bp = BRAIN_PAGE, W2 = drawWindow(T, {reads: false, alpha: 0.9}), a = ease((t - 0.8) / 1);
+    if (bp >= 0 && a > 0) {
+      const [x, y] = cellMid(SLAB, bp);
+      g.globalAlpha = a; mark(SLAB, [bp], C.ink, 1.5);
+      g.strokeStyle = C.ink; g.lineWidth = 1; g.beginPath(); g.moveTo(B.x + B.w, B.y + B.h * 0.3); g.lineTo(x, y); g.stroke();
+      g.strokeStyle = C.read; g.beginPath(); g.moveTo(B.x + B.w, B.y + B.h * 0.55); g.lineTo(W2.x - 6, W2.y + W2.h / 2); g.stroke();
+      text("bot memory", x - 8, y + 4, {align: "right", size: 11, color: C.ink});
+      g.globalAlpha = 1;
+    }
+    text("tic " + fmt(DR.automap.tic) + ", timeline " + DR.automap.slot, B.x, B.y + B.h + 18, {size: 11});
+  }
+},
+{
   title: "Collapse: " + LV.events.collapse[2] + " reads",
-  detail: "Every object sits at the same address in every world. The survivor reads them all.",
-  dur: 4, T: t => KT - 10 + t * 16, minExt: 1700, river: true,
-  draw(T) { drawLevel(T, {slab: true}); }
+  detail: "",
+  dur: 7.5, T: t => t < 5 ? KT - 1 : Math.min(LV.end, KT + (t - 5) * 24), minExt: 1700, river: "dim", dim: 0.25, trail: () => null,
+  draw(T, t) { drawStack(T, t); }
 },
 {
   title: "Reading copies",

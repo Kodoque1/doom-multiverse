@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """export_stage.py - everything viewer/underneath.html shows, from two traced runs.
 
-    export_stage.py LEVEL.wad LEVEL_PREFIX SMALL.wad SMALL_PREFIX > stage.json
+    export_stage.py LEVEL.wad LEVEL_PREFIX SMALL.wad SMALL_PREFIX [DRAWN_PREFIX] > stage.json
 
 LEVEL_PREFIX: a real-level run traced with
     -mvtrace P -mvtraceevery 35 -mvtracedense N -mvtracewrites   (and -mvcollapse TIC),
     with N past the first fork
 SMALL_PREFIX: the diamond run traced every tic with writes (a fork into three, an exact merge).
+DRAWN_PREFIX: the level run again, drawn (-mvrecord; same events), traced for its
+    ghosts (PREFIX.ghosts.csv), with MV_SHOTS frames beside it: the view in which
+    the ghosts are shown and the automap (shot_TIC_SLOT_v.ppm/.txt, shot_TIC_SLOT_m.ppm)
 
 Out: the level as 3D geometry (floors of convex cells at their height, cut-away
 walls, step risers), every marine's path with its height and its health (for its face), each world's own pages
@@ -240,11 +243,61 @@ def memory(prefix, dense):
     writes = [[int(gi[int(p)]) for p in l[1:] if gi[int(p)] >= 0] for l in W[:dense]]
     allw = [len(l) - 1 for l in W[2:]]
     cost = list(csv.DictReader(open(prefix + ".cost.csv")))
-    return {"n": len(pres), "kind": [kind_of(rng, int(p)) for p in pres], "labels": labs, "label": lab_of,
+    # the collapse, read by read: [slot, page, what] (what: 0 bot memory, 1 monster,
+    # 2 written back into the survivor: a monster, 3: its bot memory), with a count
+    reads = []
+    if os.path.exists(prefix + ".reads.csv"):
+        what = {"brain": 0, "monster": 1, "write_monster": 2, "write_brain": 3}
+        cnt = defaultdict(int)
+        for r in csv.DictReader(open(prefix + ".reads.csv")):
+            for pg in span(int(r["addr"], 16), int(r["size"])):
+                if gi[pg] >= 0:
+                    cnt[(int(r["slot"]), int(gi[pg]), what[r["what"]])] += 1
+        reads = [[k[0], k[1], k[2], c] for k, c in sorted(cnt.items())]
+    return {"reads": reads, "n": len(pres), "kind": [kind_of(rng, int(p)) for p in pres], "labels": labs, "label": lab_of,
             "named": named, "writes": writes, "priv": priv, "hot": hot, "own": own,
             "writes_mean": round(sum(allw) / len(allw), 1),
             "fork_ms": [round(int(c["ns"]) / 1e6, 2) for c in cost if c["what"] == "fork"],
             "collapse_ms": [round(int(c["ns"]) / 1e6, 2) for c in cost if c["what"] == "collapse"]}
+
+
+def png64(path):
+    import base64, io
+    from PIL import Image
+    b = io.BytesIO()
+    Image.open(path).convert("P", palette=Image.ADAPTIVE, colors=256).save(b, "PNG", optimize=False)
+    return base64.b64encode(b.getvalue()).decode()
+
+
+def drawn(prefix):
+    """How the worlds see each other: the ghost path, and two real frames."""
+    d = os.path.dirname(os.path.abspath(prefix))
+    R = list(csv.DictReader(open(prefix + ".ghosts.csv")))
+    out = {"frames": len(R), "with_ghosts": sum(1 for r in R if int(r["pixels"]) > 0),
+           "entries": max(int(r["entries"]) for r in R)}
+    shots = sorted(f for f in os.listdir(d) if f.startswith("shot_"))
+    view = next(f for f in shots if f.endswith("_v.txt"))
+    tic, slot = map(int, view.split("_")[1:3])
+    L = [l.split() for l in open(os.path.join(d, view))]
+    head = dict(zip(L[0][0::2], map(int, L[0][1::2])))
+    mine = [x for x in L[1:] if x[0] == "mine"]
+    theirs = [x for x in L[1:] if x[0] == "theirs"]
+    mk = {(x[1], x[2]): x for x in mine}
+    rows = []
+    for x in theirs:                     # [kind (0 marine, 1 monster), alive here, alive there, differs]
+        m = mk.get((x[1], x[2]))
+        same = m is not None and m[3] == x[3] and abs(int(m[4]) - int(x[4])) < 8 and abs(int(m[5]) - int(x[5])) < 8
+        rows.append([0 if x[1] == "-1" else 1, int(m[3]) if m else -1, int(x[3]), 0 if same else 1])
+    out["example"] = {"tic": tic, "slot": slot, "source": head["source"], "differ": head["differ"],
+                      "drawn": head["drawn"], "pixels": head["pixels"], "rows": rows,
+                      "png": png64(os.path.join(d, view.replace(".txt", ".ppm")))}
+    # who reads whom, every 6 tics (as the paths): [tic, reader, source, differ, drawn]
+    out["reads"] = [[int(r["tic"]), int(r["slot"]), int(r["source"]), int(r["differ"]), int(r["drawn"])]
+                    for r in R if int(r["tic"]) % 6 == 0 and int(r["source"]) >= 0]
+    am = [f for f in shots if f.endswith("_m.ppm")][0]
+    t2, s2 = map(int, am.split("_")[1:3])
+    out["automap"] = {"tic": t2, "slot": s2, "png": png64(os.path.join(d, am))}
+    return out
 
 
 def events(prefix):
@@ -261,6 +314,8 @@ def events(prefix):
             out.setdefault("collapse", [t, o, 0, 0])
         elif k == "collapse_reads":         # other: memory reads, wp: worlds folded
             out["collapse"] = [t, s, o, int(e["wp"])]
+        elif k == "collapse_rooms":         # other: rooms it had never been in, wp: monsters it learnt dead
+            out["rooms"] = [o, int(e["wp"])]
     return out
 
 
@@ -280,4 +335,6 @@ if __name__ == "__main__":
     small = {"mesh": mesh, "tracks": tr, "every": 1, "events": events(sp), "own": own,
              "hash": {str(s): [h[s].get(t, "") for t in range(max(h[s]) + 1)] for s in (0, 2)},
              "n": own[0][4], "tic1": len(W[1]) - 1}
+    if len(sys.argv) > 5:
+        level["drawn"] = drawn(sys.argv[5])
     json.dump({"level": level, "small": small}, sys.stdout, separators=(",", ":"))
