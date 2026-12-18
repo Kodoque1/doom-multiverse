@@ -1,11 +1,12 @@
-# The explainer (viewer/underneath.html) on GitHub Pages, as the site's only page:
+# The explainer (viewer/underneath.html) on GitHub Pages, as the site's only page,
+# with the picture link previews show (media/preview.jpg):
 # https://kodoque1.github.io/doom-multiverse/
 name: Pages
 
 on:
   push:
     branches: [main]
-    paths: [viewer/underneath.html, .github/workflows/pages.yml]
+    paths: [viewer/underneath.html, media/preview.jpg, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -26,12 +27,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          sparse-checkout: viewer/underneath.html
+          sparse-checkout: |
+            viewer/underneath.html
+            media/preview.jpg
           sparse-checkout-cone-mode: false
       - name: The page, alone
         run: |
           mkdir site
           cp viewer/underneath.html site/index.html
+          cp media/preview.jpg site/preview.jpg
           touch site/.nojekyll
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
