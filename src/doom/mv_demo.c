@@ -168,8 +168,6 @@ static int  new_node(int slot);
 static void colours(void);
 static int  busy(int tic);
 static FILE   *dirlog;
-extern pixel_t *ylookup[];               // r_draw.c
-extern int      columnofs[];
 
 // the screens on the walls (the MVSCREEN lump)
 #define MVD_MAXSCR 16

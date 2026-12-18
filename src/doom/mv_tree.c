@@ -59,6 +59,7 @@
 #include "mv_nav.h"
 #include "mv_trace.h"
 #include "mv_demo.h"
+#include "m_random.h"           // prndindex
 #include <sys/resource.h>
 #include <time.h>
 
@@ -268,8 +269,6 @@ static void bot_take(int option, int k)
 // The map now rejoins corridors through a teleporter instead, which delivers the
 // marine to one exact spot, and the equivalence is exact. The clock was added
 // afterwards, which only rules out merges across different tics.)
-
-extern int prndindex;
 
 static uint32_t cn_fnv(uint32_t h, const void *p, size_t n)
 {
