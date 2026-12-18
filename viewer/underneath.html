@@ -88,6 +88,9 @@ function follow(cam, pts, box, minExt, dt, maxZoom = 1.6) {
   for (const p of pts) { const [u, v] = uvd(p[0], p[1], p[2]); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
   if (u0 > u1) return;
   const zoom = Math.min(maxZoom, box.w * 0.84 / Math.max(u1 - u0, minExt), box.h * 0.8 / Math.max(v1 - v0, minExt * 0.55));
+  // a box with no size (a tab not shown yet) gives no zoom: a NaN would stick for good
+  if (!(zoom > 0 && isFinite(zoom))) return;
+  if (!(cam.zoom > 0 && isFinite(cam.zoom))) cam.fresh = true;
   const a = cam.fresh || reduce ? 1 : 1 - Math.exp(-dt * 2.6);
   cam.u = lerp(cam.u, (u0 + u1) / 2, a); cam.v = lerp(cam.v, (v0 + v1) / 2, a);
   cam.zoom = Math.exp(lerp(Math.log(cam.zoom), Math.log(zoom), a));
@@ -1024,6 +1027,7 @@ ov.addEventListener("pointerleave", () => { if (!phone) hoverPage = -1; });
 let last = performance.now();
 function frame(now) {
   if (ov.clientWidth !== W || ov.clientHeight !== H) fit();
+  if (!W || !H) { requestAnimationFrame(frame); return; }      // not shown yet
   const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
   const s = scenes[step];
   let t = Math.max(0, (now - t0) / 1000);
