@@ -671,6 +671,20 @@ SDL_VIDEODRIVER=dummy build/src/chocolate-doom ... -mvplay -mvplayback mine.mvp 
 ... -mvplay -mvplaybot -mvplaycap 4 -mvplaystint 700 -mvplaycollapse 6000 -mvplayrec bot.mvp
 ```
 
+**Seeing a session in 3D.** `./play.sh view [FILE]` makes `sessions/NAME.html`, one
+page that opens from disk (no server), and opens it. It is the explainer's level,
+faces and camera without its memory: the session as it was played, tic after
+tic, every timeline's marine as its status bar face. The one played wears a ring
+(YOU, or BOT), its echoes walk beside it (ECHO), the others wait, paused (‖). A
+strip below holds each timeline over play time (solid: played, dotted: echo,
+thin: waiting), with the splits, switches and collapses; drag it to move
+through the session, Space plays and pauses, V shows the whole level, and
+`#t=TIC` in the address opens it at that tic. Underneath: the session's
+replay, headless, with `-mvout` (a few seconds), `tools/export_session.py` (each
+timeline's marine at every play tic, and how it was shown), and
+`tools/build_session.py` (the page). The level's mesh needs zdbsp once; it is kept
+in `maps/NAME.mesh.json`.
+
 Keys while playing: Doom's own (your config), plus F split, Q timelines, C C
 collapse, Tab automap, Esc end. Like Doom's, they go by position: on an AZERTY
 keyboard, Q is the A key. In play mode the automap opens only with Tab (the
@@ -717,5 +731,6 @@ Doom 2 IWAD works.
 - `tools/plot_trails.py`, `tools/plot_tree.py`: draw a run
 - `tools/audit_merges.py`: checks a run with merges against the same run without
 - `tools/export_run.py`, `viewer/`: the replay viewer and its data
+- `tools/export_session.py`, `tools/build_session.py`, `viewer/session.src.html`: a played session in 3D (`./play.sh view`)
 
 The rest is upstream Chocolate Doom, see `README.chocolate-doom.md`.

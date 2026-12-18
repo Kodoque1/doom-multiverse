@@ -63,6 +63,8 @@ not anything is drawn.
   tree side by side.
 - `viewer/underneath.html`: what the kernel does meanwhile (copy-on-write page
   by page, on the level in 3D), built from a traced run.
+- `viewer/session.src.html`: a played session on the level in 3D, as one page
+  that opens from disk (`./play.sh view` makes it).
 - [MULTIVERSE.md](MULTIVERSE.md): how everything works, every measurement, and
   every command.
 
@@ -92,6 +94,7 @@ session is recorded and replays exactly.
 ./play.sh replay          # watch the last session again (or: ./play.sh replay sessions/FILE.mvp)
 ./play.sh video           # the same, as an .mp4 (needs ffmpeg)
 ./play.sh bot             # watch the bot play
+./play.sh view            # the last session in 3D: a page in sessions/, opened in your browser
 ./play.sh play -skill 4   # Doom options after the command; a session replays with its own
 ```
 

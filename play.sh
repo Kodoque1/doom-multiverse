@@ -5,6 +5,7 @@
 #   ./play.sh replay [FILE]   watch a session again (the last one, if no FILE)
 #   ./play.sh video [FILE]    make it a video, FILE.mp4 (needs ffmpeg)
 #   ./play.sh bot             watch the bot play (saved in sessions/ too)
+#   ./play.sh view [FILE]     see it in 3D: a page in sessions/, opened in your browser
 #
 # Doom options go after the command: ./play.sh play -skill 4 -fullscreen.
 # A session keeps its options, so it replays the same.
@@ -34,8 +35,8 @@ quiet() { "$@" >"$LOG" 2>&1 || { tail -n 25 "$LOG" >&2; return 1; }; }   # its o
 
 cmd=play
 case "${1:-}" in
-    play|replay|video|bot) cmd=$1; shift ;;
-    help|-h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    play|replay|video|view|bot) cmd=$1; shift ;;
+    help|-h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     ""|-*) ;;
     *) die "Unknown command '$1'. Try ./play.sh help" ;;
 esac
@@ -83,10 +84,14 @@ if [ ! -f "$MAP" ]; then
     fi
     mkdir -p maps
     mv "$new" "$MAP"
+    # the level in 3D, for ./play.sh view (zdbsp is needed for it only here)
+    if python3 -c 'import numpy' 2>/dev/null; then
+        quiet python3 tools/export_session.py --mesh "$MAP" || say "(./play.sh view will make the 3D level when first used.)"
+    fi
 fi
 
-if [ "$cmd" != video ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-    die "No display: run it from a desktop session (./play.sh video makes a video without one)."
+if [ "$cmd" != video ] && [ "$cmd" != view ] && [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    die "No display: run it from a desktop session (./play.sh video or view work without one)."
 fi
 
 RUN=(-iwad "$IWAD" -file "$MAP" -warp 1 -skill 3 -nosound -nomusic
@@ -232,7 +237,7 @@ case $cmd in
             rm -f "$name.args" "$name.mvp" "$name.log"
         fi
         ;;
-    replay|video)
+    replay|video|view)
         s=
         if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then s=$1; shift; fi
         if [ -z "$s" ]; then s=$(ls -t sessions/*.mvp 2>/dev/null | head -n 1 || true); fi
@@ -240,7 +245,23 @@ case $cmd in
         [ -f "$s" ] || die "No such session: $s"
         saved=()
         if [ -f "${s%.mvp}.args" ]; then mapfile -t saved < "${s%.mvp}.args"; fi
-        if [ "$cmd" = replay ]; then
+        if [ "$cmd" = view ]; then
+            python3 -c 'import numpy' 2>/dev/null || die "The page needs numpy. On Debian or Ubuntu: sudo apt install python3-numpy"
+            [ -f "${MAP%.wad}.mesh.json" ] || have zdbsp ||
+                die "The page needs zdbsp once, to draw the level in 3D. On Debian or Ubuntu: $APT"
+            out=${s%.mvp}.html
+            say "Making $out..."
+            # the session's replay, without a window, logs where every timeline was
+            quiet env SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$GAME" "${saved[@]}" "$@" "${RUN[@]}" \
+                -mvplayback "$s" -mvout "$TMP/run" || die "The replay failed (above)."
+            python3 tools/export_session.py "$MAP" "$TMP/run" "$s" >"$TMP/session.json" 2>"$LOG" ||
+                { tail -n 25 "$LOG" >&2; die "Could not read the session (above)."; }
+            quiet python3 tools/build_session.py "$TMP/session.json" "$out" || die "Could not make the page (above)."
+            say "Page: $out (one file: it opens from disk, and can be sent as it is)"
+            if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && have xdg-open; then
+                xdg-open "$out" >/dev/null 2>&1 &
+            fi
+        elif [ "$cmd" = replay ]; then
             by=you
             case ${s##*/} in bot_*) by='the bot' ;; esac       # saved before recordings said who played
             if grep -q '^player bot' "$s"; then by='the bot'; fi
