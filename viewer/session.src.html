@@ -40,8 +40,11 @@ nav button[aria-pressed="true"]{background:#2a2a30;border-color:#4a4a52}
   <span id="clock"></span>
 </nav>
 <script>
-// A session of Doom Multiverse's play mode (-mvplay), on the level in 3D, as it
-// was played: tools/export_session.py writes DATA from the session's replay,
+// A session of Doom Multiverse's play mode (-mvplay), on the level in 3D, on one
+// clock: the game's. It was played one timeline at a time; here every timeline
+// runs side by side through its own history, as if all had run at once, and
+// one never played further waits where it was left. tools/export_session.py
+// writes DATA from the session's replay,
 // tools/build_session.py puts it here (./play.sh view does both). The level, the
 // faces and the camera are viewer/underneath.src.html's, without its memory.
 const DATA = /*DATA*/null;
@@ -75,27 +78,23 @@ function text(s, x, y, o = {}) {
 // ------------------------------------------------------------------ the session
 const S = DATA, TL = S.timelines, END = Math.max(1, S.end), BOT = S.player === "bot";
 const byN = {};
-TL.forEach((L, i) => { L.i = i; L.len = L.gt.length; L.t1 = L.t0 + L.len - 1; byN[L.n] = L; });
+TL.forEach((L, i) => { L.i = i; L.len = L.t1 - L.t0 + 1; byN[L.n] = L; });
 const COLL = S.events.filter(e => e[1] === "collapse");          // [tic, "collapse", into, worlds, reads, rooms, automap, killed]
 const folded = K => TL.filter(L => L.end[1] === "collapse" && L.end[0] === K[0]);
-const JUMP = 64;                                   // more than this in one tic: a teleporter (or an echo starting)
-function stateAt(L, t) {                           // a played, e echo, w waiting, h not there; null: not yet or no more
-  t = Math.floor(t);
-  if (t < L.t0 || t > L.t1) return null;
-  const s = L.state;
-  let lo = 0, hi = s.length / 2 - 1;
-  while (lo < hi) { const m = (lo + hi + 1) >> 1; s[2 * m] <= t ? lo = m : hi = m - 1; }
-  return s[2 * lo + 1];
+const JUMP = 64;                                   // more than this in one tic: a teleporter
+// m: moving through its history; w: waiting where its history ends (never played
+// further); null: not born yet, or gone (folded, dead, out)
+function stateAt(L, t) {
+  if (t < L.born || (L.end[1] === "end" ? t > L.end[0] : t >= L.end[0])) return null;
+  return t <= L.t1 ? "m" : "w";
 }
-function at(L, t) {                                // where its marine is at play tic t
-  if (t < L.t0 || t > L.t1 + 0.999) return null;
-  const k = Math.max(0, t - L.t0), i = Math.min(L.len - 1, Math.floor(k)), j = Math.min(L.len - 1, i + 1);
-  let f = k - Math.floor(k), fog = 1;
+function at(L, t) {                                // where its marine is at game tic t
+  const k = clamp(t, L.t0, L.t1) - L.t0, i = Math.floor(k), j = Math.min(L.len - 1, i + 1);
+  let f = k - i, fog = 1;
   if (Math.abs(L.xy[2 * j] - L.xy[2 * i]) + Math.abs(L.xy[2 * j + 1] - L.xy[2 * i + 1]) > JUMP) { fog = Math.abs(f - 0.5) * 2; f = f < 0.5 ? 0 : 1; }
   return [lerp(L.xy[2 * i], L.xy[2 * j], f), lerp(L.xy[2 * i + 1], L.xy[2 * j + 1], f), lerp(L.z[i], L.z[j], f), fog];
 }
 const lastOf = L => at(L, L.t1);
-const activeAt = t => TL.find(L => stateAt(L, t) === "a") || null;
 
 // ------------------------------------------------------------------ projection: one fixed isometric angle
 let ROT = [1, 0, 1, 0];
@@ -155,8 +154,7 @@ function program(vs, fs) {
 }
 const PM = gl ? program(VS_MESH, FS_MESH) : null, PT = gl ? program(VS_TRAIL, FS_TRAIL) : null;
 
-// floors lit by height, walls by which way they face; a path where a marine
-// walked in its own time (played, or as an echo; an echo's is darker)
+// floors lit by height, walls by which way they face; each timeline's path
 function build() {
   const m = S.mesh, v = [], [bx0, by0, bx1, by1] = m.bounds, zs = [];
   for (let i = 0; i < m.floors.length;) { zs.push(m.floors[i]); i += 2 + 2 * m.floors[i + 1]; }
@@ -175,13 +173,10 @@ function build() {
   }
   const t = [];
   for (const L of TL) {
-    const col = wrgb(L.n);
+    const [cr, cg, cb] = wrgb(L.n);
     for (let i = 0; i + 1 < L.len; i++) {
-      const p = L.t0 + i, st = stateAt(L, p + 1);
-      if ((st !== "a" && st !== "e") || L.gt[i + 1] !== L.gt[i] + 1) continue;      // not walking in its own time
-      const ax = L.xy[2 * i], ay = L.xy[2 * i + 1], bx = L.xy[2 * i + 2], by = L.xy[2 * i + 3];
+      const p = L.t0 + i, ax = L.xy[2 * i], ay = L.xy[2 * i + 1], bx = L.xy[2 * i + 2], by = L.xy[2 * i + 3];
       if (Math.abs(bx - ax) + Math.abs(by - ay) > JUMP) continue;                      // a teleporter
-      const k = st === "e" ? 0.55 : 1, [cr, cg, cb] = col.map(c => c * k);
       for (const [e, sd] of [[0, -1], [1, -1], [1, 1], [0, -1], [1, 1], [0, 1]])
         t.push(ax, ay, L.z[i] + 6, bx, by, L.z[i + 1] + 6, e, sd, p, p + 1, cr, cg, cb);
     }
@@ -247,7 +242,7 @@ function faceAt(L, T) {
   if (h <= 0) return FACE_DEAD;
   const pain = Math.min(4, Math.floor((100 - Math.min(100, h)) * 5 / 101));
   if (lo > 0 && T - hp[2 * lo] < 35 && h < hp[2 * lo - 1]) return pain * 8 + (hp[2 * lo - 1] - h >= 20 ? 5 : 7);
-  if (stateAt(L, T) === "w") return pain * 8;     // waiting: paused, looking straight ahead
+  if (stateAt(L, T) === "w") return pain * 8;     // waiting, paused: looking straight ahead
   return pain * 8 + hash(L.n * 7919 + Math.floor(T / 17)) % 3;
 }
 let faceH = 28;
@@ -271,9 +266,7 @@ function standee(w, idx, alpha = 1) {
 // A teleport cuts a path: its two ends are joined by a dotted arc in the timeline's colour.
 const JUMPS = [];
 for (const L of TL) for (let i = 0; i + 1 < L.len; i++) {
-  const st = stateAt(L, L.t0 + i + 1);
-  if ((st === "a" || st === "e") && L.gt[i + 1] === L.gt[i] + 1 &&
-      Math.abs(L.xy[2 * i + 2] - L.xy[2 * i]) + Math.abs(L.xy[2 * i + 3] - L.xy[2 * i + 1]) > JUMP)
+  if (Math.abs(L.xy[2 * i + 2] - L.xy[2 * i]) + Math.abs(L.xy[2 * i + 3] - L.xy[2 * i + 1]) > JUMP)
     JUMPS.push({n: L.n, t: L.t0 + i + 1, a: [L.xy[2 * i], L.xy[2 * i + 1], L.z[i]], b: [L.xy[2 * i + 2], L.xy[2 * i + 3], L.z[i + 1]]});
 }
 function drawJumps(T, window) {
@@ -293,7 +286,7 @@ function cross(p, color, r = 3.5) {
 
 // ------------------------------------------------------------------ the level at play tic T
 function drawLevel(T) {
-  const t = Math.floor(T), shown = TL.filter(L => { const s = stateAt(L, T); return s && s !== "h"; });
+  const t = Math.floor(T), shown = TL.filter(L => stateAt(L, T));
   faceH = (shown.length <= 4 ? 30 : 22) * (phone ? 0.75 : 1);
   // the monsters killed, in the colour of the timeline they died in
   for (const [p, n, x, y, z] of S.kills) if (p <= t) { g.globalAlpha = 0.9; cross(P(x, y, z + 4), wc(n)); }
@@ -319,20 +312,15 @@ function drawLevel(T) {
     }
     ring([sp[0], sp[1] - faceH * 0.46], faceH * 0.62 + f * 6, C.read, 1 - f * 0.5);
   }
-  // every marine: the one played, its echoes beside it, the timelines waiting
-  const order = shown.sort((a, b) => "wea".indexOf(stateAt(a, T)) - "wea".indexOf(stateAt(b, T)));
+  // every marine: those living their history, then those waiting where theirs ends
+  const order = shown.sort((a, b) => "wm".indexOf(stateAt(a, T)) - "wm".indexOf(stateAt(b, T)));
   for (const L of order) {
     const st = stateAt(L, T), w = at(L, T);
-    if (!w) continue;
-    const p = standee(w, faceAt(L, T), st === "a" ? 1 : st === "e" ? 0.7 : 0.5), fw = faceH * ASSETS.faces.w / ASSETS.faces.h;
+    const p = standee(w, faceAt(L, T), st === "m" ? 1 : 0.55), fw = faceH * ASSETS.faces.w / ASSETS.faces.h;
     const al = w[3] ?? 1;
     g.globalAlpha = al;
     text(String(L.n), p[0] + fw / 2 + 4, p[1] - faceH * 0.45, {color: wc(L.n), size: phone ? 12 : 14});
-    if (st === "a") {
-      ring([p[0], p[1] - faceH * 0.46], faceH * 0.62, wc(L.n), al, 2);
-      text(BOT ? "BOT" : "YOU", p[0], p[1] - faceH - 6, {align: "center", color: C.ink});
-    } else if (st === "e") text("ECHO", p[0], p[1] - faceH - 6, {align: "center", color: wc(L.n)});
-    else {                                           // waiting: paused
+    if (st === "w") {                                // waiting: paused
       g.fillStyle = C.mute; const x = p[0] - fw / 2 - 10, y = p[1] - faceH * 0.7;
       g.fillRect(x, y, 2.5, 9); g.fillRect(x + 4.5, y, 2.5, 9);
     }
@@ -342,7 +330,7 @@ function drawLevel(T) {
   }
 }
 
-// ------------------------------------------------------------------ the strip: every timeline over play time
+// ------------------------------------------------------------------ the strip: every timeline over game time
 let LY = {};
 function laneY(L) { return LY.y + 8 + (L.i + 0.5) * LY.lh; }
 const X = t => LY.x + clamp(t / END, 0, 1) * LY.w;
@@ -350,14 +338,10 @@ function drawStrip(T) {
   const pad = 8;
   g.fillStyle = "rgba(11,11,13,0.86)"; g.fillRect(0, LY.y - 26, W, H - LY.y + 26);
   for (const L of TL) {
-    const y = laneY(L), col = wc(L.n), s = L.state, th = clamp(LY.lh * 0.6, 2, 7);
-    const stop = L.end[1] === "collapse" || L.end[1] === "death" || L.end[1] === "exit" ? L.end[0] : L.t1;
-    for (let k = 0; k < s.length; k += 2) {
-      const a = s[k], b = k + 2 < s.length ? s[k + 2] : stop + 1, x0 = X(a), x1 = Math.max(x0 + 1, X(b));
-      if (s[k + 1] === "a") { g.fillStyle = col; g.fillRect(x0, y - th / 2, x1 - x0, th); }
-      else if (s[k + 1] === "e") { g.strokeStyle = col; g.lineWidth = 1.6; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(x0, y); g.lineTo(x1, y); g.stroke(); g.setLineDash([]); }
-      else if (s[k + 1] === "w") { g.strokeStyle = col; g.globalAlpha = 0.55; g.lineWidth = 1.5; g.beginPath(); g.moveTo(x0, y); g.lineTo(x1, y); g.stroke(); g.globalAlpha = 1; }
-    }
+    // solid: its history; thin: waiting where it ends
+    const y = laneY(L), col = wc(L.n), th = clamp(LY.lh * 0.6, 2, 7), stop = L.end[0], h1 = Math.min(L.t1, stop);
+    g.fillStyle = col; g.fillRect(X(L.born), y - th / 2, Math.max(1, X(h1) - X(L.born)), th);
+    if (stop > L.t1) { g.strokeStyle = col; g.globalAlpha = 0.55; g.lineWidth = 1.5; g.beginPath(); g.moveTo(X(L.t1), y); g.lineTo(X(stop), y); g.stroke(); g.globalAlpha = 1; }
     if (LY.lh >= 8 || L.i % Math.ceil(8 / LY.lh) === 0) text(String(L.n), LY.x - pad, y + 4, {align: "right", color: col, size: 12});
     if (L.end[1] === "death") cross([X(L.end[0]), y], C.dead, 3);
     if (L.end[1] === "exit") { g.fillStyle = C.exit; const x = X(L.end[0]); g.beginPath(); g.moveTo(x, y - 4); g.lineTo(x + 4, y); g.lineTo(x, y + 4); g.lineTo(x - 4, y); g.fill(); }
@@ -366,8 +350,6 @@ function drawStrip(T) {
     const x = X(e[0]) + 0.5;
     if (e[1] === "split" && byN[e[2]] && byN[e[3]]) {
       g.strokeStyle = wc(e[3]); g.globalAlpha = 0.8; g.lineWidth = 1; g.beginPath(); g.moveTo(x, laneY(byN[e[2]])); g.lineTo(x, laneY(byN[e[3]])); g.stroke(); g.globalAlpha = 1;
-    } else if (e[1] === "switch" && byN[e[2]] && byN[e[3]]) {
-      g.strokeStyle = C.ink; g.globalAlpha = 0.55; g.lineWidth = 1; g.setLineDash([1, 2]); g.beginPath(); g.moveTo(x, laneY(byN[e[2]])); g.lineTo(x, laneY(byN[e[3]])); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
     } else if (e[1] === "collapse" && byN[e[2]]) {
       const ys = folded(e).map(laneY), y0 = laneY(byN[e[2]]);
       g.strokeStyle = C.read; g.lineWidth = 1.2;
@@ -381,35 +363,35 @@ function drawStrip(T) {
 }
 
 // ------------------------------------------------------------------ what is happening
-const WHO = BOT ? "The bot" : "You", who = BOT ? "the bot" : "you";
-const plays = BOT ? "plays" : "play", goes = BOT ? "goes" : "go";
-const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
-const NS = {split: 0, switch: 0, collapse: 0};
+const who = BOT ? "the bot" : "you";
+const plural = (n, one, many) => fmt(n) + " " + (n === 1 ? one : many);
+const NS = {split: 0, collapse: 0};
 for (const e of S.events) if (e[1] in NS) NS[e[1]]++;
-const SUMMARY = fmt(S.end) + " tics (" + clock(S.end) + ") · " + plural(TL.length, "timeline", "timelines") + " · " + plural(NS.split, "split", "splits") +
-  " · " + plural(NS.switch, "switch", "switches") + " · " + plural(NS.collapse, "collapse", "collapses");
+const SUMMARY = plural(TL.length, "timeline", "timelines") + " · " + plural(NS.split, "split", "splits") + " · " + plural(NS.collapse, "collapse", "collapses") +
+  " · " + fmt(S.end) + " game tics (" + clock(S.end) + "), played one timeline at a time in " + clock(S.play) + " with " + plural(S.switches, "switch", "switches");
+const INTRO = "Every timeline on one clock, the game's. " + (BOT ? "The bot" : "You") + " played them one at a time; here they run side by side, each through its own history.";
+// a timeline that waits from the tic it is born: said with its split
+const EVENTS = S.events.filter(e => !(e[1] === "stop" && byN[e[2]] && byN[e[2]].born === e[0]));
 function caption(T) {
   const t = Math.floor(T);
+  if (t >= END) return ["The end", SUMMARY + "."];
   let e = null;
-  for (const x of S.events) if (x[0] <= t && t - x[0] < (x[1] === "end" ? 1e9 : 175)) e = x;
-  if (e && e[1] === "split")
-    return ["Split: timeline " + e[3], "Timeline " + e[3] + " is born here, a copy of timeline " + e[2] + " (its process, forked). It waits, paused; " + who + " " + goes + " on in timeline " + e[2] + "."];
-  if (e && e[1] === "switch") {
-    const L = byN[e[3]], gt = L ? L.gt[e[0] + 1 - L.t0] : 0, echoes = TL.filter(M => stateAt(M, e[0] + 1) === "e").map(M => M.n);
-    return ["Switch to timeline " + e[3], "It goes on from where it was left, at game tic " + fmt(gt) + "." +
-      (echoes.length ? " Timeline" + (echoes.length > 1 ? "s " : " ") + echoes.join(", ") + " go" + (echoes.length > 1 ? "" : "es") + " on beside it as " + (echoes.length > 1 ? "echoes" : "an echo") + ": what was played there, at the same game time." : "")];
+  for (const x of EVENTS) if (x[0] <= t && t - x[0] < 175) e = x;
+  if (e && e[1] === "split") {
+    const c = byN[e[3]];
+    return ["Split: timeline " + e[3], "At game tic " + fmt(e[0]) + " timeline " + e[2] + " forks: timeline " + e[3] + " is born, the same world on the same spot." +
+      (c && c.t1 === c.born ? " Nothing was played in it after that: it waits here, paused." : "")];
   }
+  if (e && e[1] === "stop")
+    return ["Timeline " + e[2] + " waits", "Nothing was played in it after game tic " + fmt(e[0]) + ": it stands here, paused, while the others go on."];
   if (e && e[1] === "collapse")
-    return ["Collapse: " + e[3] + " timelines into timeline " + e[2], fmt(e[4]) + " memory reads, in each world's own memory. Timeline " + e[2] + " learns " +
+    return ["Collapse: " + e[3] + " timelines into timeline " + e[2], "At its game tic " + fmt(e[0]) + ", " + fmt(e[4]) + " memory reads, in each world's own memory. Timeline " + e[2] + " learns " +
       (e[5] ? plural(e[5], "room", "rooms") + " it had never been in and " : "") + plural(e[6], "line", "lines") + " of automap; " +
       (e[7] ? plural(e[7], "monster", "monsters") + " dead elsewhere " + (e[7] === 1 ? "dies" : "die") + " in it." : "no monster dies in it that was not dead already.") + " The others are gone."];
-  if (e && e[1] === "death") return ["Timeline " + e[2] + " dies", "The timelines open: play goes on in another."];
-  if (e && e[1] === "exit") return ["Timeline " + e[2] + " is out", "It leaves the level. The timelines open: play goes on in another."];
-  if (e && e[1] === "end") return ["The end", SUMMARY + "."];
-  const A = activeAt(T), n = c => TL.filter(L => stateAt(L, T) === c).length, w = n("w"), ec = n("e");
-  if (!A) return [S.name, SUMMARY];
-  return ["Timeline " + A.n, WHO + " " + plays + " timeline " + A.n + (w || ec ? "; " : ".") +
-    (ec ? plural(ec, "echo", "echoes") + " beside " + (BOT ? "it" : "you") + (w ? ", " : ".") : "") + (w ? plural(w, "timeline waits", "timelines wait") + ", paused." : "")];
+  if (e && e[1] === "death") return ["Timeline " + e[2] + " dies", "At game tic " + fmt(e[0]) + "."];
+  if (e && e[1] === "exit") return ["Timeline " + e[2] + " is out", "It leaves the level at game tic " + fmt(e[0]) + "."];
+  const m = TL.filter(L => stateAt(L, T) === "m").length, w = TL.filter(L => stateAt(L, T) === "w").length;
+  return [plural(m + w, "timeline", "timelines") + (w ? ", " + fmt(w) + " waiting" : ""), INTRO];
 }
 
 // ------------------------------------------------------------------ layout, playback, input
@@ -471,19 +453,17 @@ function targets(T) {
   if (view === "level") return GLV.pts;
   const K = COLL.find(K => T >= K[0] - 10 && T < K[0] + 60);
   if (K) return [...folded(K).map(lastOf), at(byN[K[2]], T) || lastOf(byN[K[2]])].filter(Boolean);
-  const A = activeAt(T);
-  if (!A) return lastTargets || GLV.pts;
-  const a = at(A, T), pts = [a];
-  // its echoes too, when they are near enough to share the view
-  for (const L of TL) if (L !== A && stateAt(L, T) === "e") { const w = at(L, T); if (w && Math.hypot(w[0] - a[0], w[1] - a[1]) < 1400) pts.push(w); }
-  return lastTargets = pts;
+  // the timelines living their history; if none, every one there
+  let pts = TL.filter(L => stateAt(L, T) === "m").map(L => at(L, T));
+  if (!pts.length) pts = TL.filter(L => stateAt(L, T)).map(L => at(L, T));
+  return pts.length ? (lastTargets = pts) : lastTargets || GLV.pts;
 }
 
 function frame(now) {
   if (ov.clientWidth !== W || ov.clientHeight !== H) fit();
   const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
   if (playing) { T += dt * 35 * speed; if (T >= END) { T = END; setPlaying(false); } }
-  follow(targets(T), VIEWBOX, view === "level" ? 1700 : 900, dt, view === "level" ? 1.6 : 1.1);
+  follow(targets(T), VIEWBOX, view === "level" ? 1700 : 1000, dt, view === "level" ? 1.6 : 1.1);
   g.clearRect(0, 0, W, H);
   if (gl) {
     gl.viewport(0, 0, glc.width, glc.height);
@@ -495,7 +475,7 @@ function frame(now) {
   const [h, d] = caption(T);
   if ($("title").textContent !== h) $("title").textContent = h;
   if ($("detail").textContent !== d) $("detail").textContent = d;
-  const c = clock(T) + " / " + clock(END) + " · tic " + fmt(T) + " of " + fmt(END);
+  const c = clock(T) + " / " + clock(END) + " · game tic " + fmt(T) + " of " + fmt(END);
   if ($("clock").textContent !== c) $("clock").textContent = c;
   requestAnimationFrame(frame);
 }

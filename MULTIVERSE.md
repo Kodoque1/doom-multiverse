@@ -673,15 +673,17 @@ SDL_VIDEODRIVER=dummy build/src/chocolate-doom ... -mvplay -mvplayback mine.mvp 
 
 **Seeing a session in 3D.** `./play.sh view [FILE]` makes `sessions/NAME.html`, one
 page that opens from disk (no server), and opens it. It is the explainer's level,
-faces and camera without its memory: the session as it was played, tic after
-tic, every timeline's marine as its status bar face. The one played wears a ring
-(YOU, or BOT), its echoes walk beside it (ECHO), the others wait, paused (‖). A
-strip below holds each timeline over play time (solid: played, dotted: echo,
-thin: waiting), with the splits, switches and collapses; drag it to move
+faces and camera without its memory, on one clock: the game's. The session was
+played one timeline at a time; the page runs every timeline side by side, each
+through its own history (from the game tic it split off to the last one played
+in it), as if all had run at once, each marine as its status bar face. A
+timeline never played further waits where it was left (‖) until a collapse
+folds it, or the end. A strip below holds each timeline over game time (solid:
+its history, thin: waiting), with the splits and collapses; drag it to move
 through the session, Space plays and pauses, V shows the whole level, and
 `#t=TIC` in the address opens it at that tic. Underneath: the session's
 replay, headless, with `-mvout` (a few seconds), `tools/export_session.py` (each
-timeline's marine at every play tic, and how it was shown), and
+timeline's history by game tic, from the replay's `.play.csv`), and
 `tools/build_session.py` (the page). The level's mesh needs zdbsp once; it is kept
 in `maps/NAME.mesh.json`.
 
