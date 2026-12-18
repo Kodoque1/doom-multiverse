@@ -99,6 +99,7 @@ static int     human, sw_open, sw_sel = -1, req_split, req_switch = -1, req_coll
 static const int *sw_live;
 static int     sw_n, cur_tic;
 static int     on, window, watched, manual_map = -1, manual_watch, collapse_at = -1, stop;
+static int     playing;        // play mode: the view is the played timeline's, the automap its player's (Tab)
 static FILE   *rec;
 static pixel_t comp[FW * FH];
 static byte   *playpal;
@@ -919,6 +920,7 @@ static int shot_start, watching_screen, screen_until, scout[SCOUTS], nscout;
 
 void MVD_Play(int active)
 {
+    playing = 1;
     play_active = active;
     if (on && active >= 0)
         watched = active;
@@ -1268,7 +1270,9 @@ int MVD_BeforeTic(int tic, const int *live, int nslots)
     D->n = nslots;
     for (s = 0; s < nslots; s++)
         D->want[s] = 0;
-    map = manual_map >= 0 ? manual_map : auto_map(tic) && !watching_screen;
+    // the director opens the automap now and then for whoever watches a run; in
+    // play mode only the player does (Tab)
+    map = manual_map >= 0 ? manual_map : !playing && auto_map(tic) && !watching_screen;
 
     // recording: every world on the tree draws (the live window shows only the
     // watched one)

@@ -672,7 +672,9 @@ SDL_VIDEODRIVER=dummy build/src/chocolate-doom ... -mvplay -mvplayback mine.mvp 
 ```
 
 Keys while playing: Doom's own (your config), plus F split, Q timelines, C C
-collapse, Tab automap, Esc end. A session lasts at most 40,000 tics per
+collapse, Tab automap, Esc end. Like Doom's, they go by position: on an AZERTY
+keyboard, Q is the A key. In play mode the automap opens only with Tab (the
+director that opens it now and then is for watching runs). A session lasts at most 40,000 tics per
 timeline (about 19 minutes each) and 64 timelines.
 
 ## Viewer

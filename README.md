@@ -95,6 +95,10 @@ session is recorded and replays exactly.
 ./play.sh play -skill 4   # Doom options after the command; a session replays with its own
 ```
 
+Keys go by their place on the keyboard, as in Doom: on an AZERTY keyboard, Q
+(timelines) is the A key. Your Doom controls and mouse are in
+`~/.local/share/chocolate-doom/` (`default.cfg`, `chocolate-doom.cfg`).
+
 The first time, `play.sh` builds the game and the level, and says what is
 missing: Freedoom 2, cmake, a C compiler, SDL2, zdbsp, python3 (numpy for the
 screens on the walls). The commands it runs are in [MULTIVERSE.md](MULTIVERSE.md).

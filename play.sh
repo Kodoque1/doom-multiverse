@@ -10,7 +10,7 @@
 # A session keeps its options, so it replays the same.
 #
 # Keys: Doom's own, plus F split, Q timelines (arrows, Enter), C twice collapse,
-# Tab automap, Esc end.
+# Tab automap, Esc end. Keys go by position, as in Doom: on AZERTY, Q is the A key.
 #
 # The first time, it builds the game and the map, and says what is missing.
 set -eu
