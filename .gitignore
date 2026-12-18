@@ -71,3 +71,6 @@ compile_commands.json
 *.png
 *.wad
 __pycache__/
+
+# play.sh: your recorded sessions
+/sessions/

@@ -88,9 +88,16 @@ timeline into yours. The timelines you left replay as echoes beside you. The
 session is recorded and replays exactly.
 
 ```sh
-build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 -nosound -nomusic \
-    -multiverse -mvmode tree -mvmax 32 -mvrun 40000 -mvplay -mvdemo -mvplayrec mine.mvp -window
+./play.sh                 # play, in a window; the session is saved in sessions/
+./play.sh replay          # watch the last session again (or: ./play.sh replay sessions/FILE.mvp)
+./play.sh video           # the same, as an .mp4 (needs ffmpeg)
+./play.sh bot             # watch the bot play
+./play.sh play -skill 4   # Doom options after the command; a session replays with its own
 ```
+
+The first time, `play.sh` builds the game and the level, and says what is
+missing: Freedoom 2, cmake, a C compiler, SDL2, zdbsp, python3 (numpy for the
+screens on the walls). The commands it runs are in [MULTIVERSE.md](MULTIVERSE.md).
 
 The IWAD is not included. [Freedoom](https://freedoom.github.io/) is free.
 

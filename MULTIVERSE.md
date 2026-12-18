@@ -657,6 +657,9 @@ replay is identical, row for row and event for event. A player at the keyboard (
 virtual X display: walk, split twice, switch twice through the treemap,
 collapse, quit): 995 tics, replay identical (1,927 rows).
 
+`./play.sh` runs these for you (and the first time builds the game and the
+level); underneath, they are:
+
 ```sh
 # you play (a window; Linux)
 build/src/chocolate-doom -iwad freedoom2.wad -file maps/fd2map01.wad -warp 1 -skill 3 \
