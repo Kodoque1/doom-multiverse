@@ -78,6 +78,24 @@ void MVT_Array(const char *name, const void *addr, size_t elem, int count)
         fprintf(fregions, "A %s %lx %lu %d\n", name, (unsigned long) (uintptr_t) addr, (unsigned long) elem, count);
 }
 
+// Linux shows the frames in /proc/PID/pagemap only to root (CAP_SYS_ADMIN): to
+// anyone else a present page reads as frame 0, which the trace takes for "not
+// there". Checked on a page of this process that is certainly present.
+static int frames_hidden(void)
+{
+    static volatile char probe;
+    uint64_t e = 0;
+    int fd = open("/proc/self/pagemap", O_RDONLY);
+
+    if (fd < 0)
+        return 1;
+    probe++;
+    if (pread(fd, &e, sizeof(e), (off_t) ((uintptr_t) &probe / 4096) * 8) != sizeof(e))
+        e = 0;
+    close(fd);
+    return !((e >> 63) && (e & ((1ULL << 55) - 1)));
+}
+
 int MVT_Init(const char *prefix, int trace_every)
 {
     char path[512];
@@ -100,6 +118,10 @@ int MVT_Init(const char *prefix, int trace_every)
     fghosts = fopen(path, "w");
     if (!fregions || !fframes || !fwrites || !fticks || !fcost || !freads || !fghosts)
         return 0;
+    if (frames_hidden())
+        fprintf(stderr, "mv: this user cannot see the physical frames in /proc/PID/pagemap (Linux shows "
+                "them only to root): %s.frames.bin will hold no page and %s.writes.txt no write. "
+                "The other files are complete.\n", prefix, prefix);
     fprintf(freads, "tic,slot,addr,size,what\n");
     fprintf(fghosts, "tic,slot,source,entries,differ,drawn,pixels,screen,twin\n");
     fprintf(fticks, "tic,slot,minflt,step_ns\n");

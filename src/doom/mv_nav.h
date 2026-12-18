@@ -20,5 +20,6 @@ const uint8_t *Nav_Visited(void);            // the rooms it remembers (NAV_MAXS
 int      Nav_Inherit(const uint8_t *visited); // add another self's memories; returns how many were new
 
 const void *Nav_Brain(size_t *size);
+int      Nav_Screens(void);                  // the wall screens it glances at
 
 #endif

@@ -174,6 +174,14 @@ level into 753 convex cells, numbered like the engine's subsectors, with exact
 adjacency (1,613 portals). It also marks the doors the bot can open itself. The
 map is otherwise unmodified.
 
+Some zdbsp builds get the GL vertices wrong. Ubuntu's (1.19, built with GCC 15)
+puts all 424 of MAP01's at or within a unit of (0, 0): the cells and portals
+reach out to the origin, and the bot walks into walls after points across the
+map (no timeline finished). So `navmesh.py` checks every GL vertex against the
+lines its segs lie on: a wall's linedef, or for a seg between two cells, the
+BSP partition that first set those cells apart. One that is off them is put
+where they cross. A correct zdbsp's vertices already lie on them and are kept.
+
 The bot (`src/doom/mv_nav.c`) decides passability at run time from the sectors'
 current floors and ceilings, with Doom's own limits (24-unit steps, 56 units of
 headroom). It finds routes with Dijkstra over the cells and fights what it sees.
@@ -295,7 +303,7 @@ Without the wall screens (`-mvnoscreens`, as the demo runs; with screens the bot
 stops to look at them, and the runs differ). Every timeline of the tree reaches
 the exit, the first 936 tics (27 seconds) ahead of the lone marine; folding
 twice, 1,312 tics (37 seconds) ahead. With the collapse at tic 3400, 15
-universes become one (267 memory reads), and the survivor finishes alone at tic
+universes become one (281 memory reads), and the survivor finishes alone at tic
 3709, 796 tics ahead of the lone marine. No timeline is left stuck. All
 deterministic. The merge audit passes; no merge happens, as expected on a real
 level. (Before the bot moved like a person, the same level took 7,000 tics: 50
@@ -313,7 +321,9 @@ to do, what it can and cannot reach.
 ## Underneath: what the kernel does (measured)
 
 `-mvtrace PREFIX` records, beside the run's own logs, the physical frame behind
-every writable page of every universe (from `/proc/PID/pagemap`), the pages one
+every writable page of every universe (from `/proc/PID/pagemap`, which shows
+frames only to root: run it as root, or the tracer says so and records no
+page), the pages one
 universe writes each tic (by hashing them), page faults and time per tic, the
 cost of each fork and collapse, and where each object lives (the level's arrays,
 every monster and item). `-mvtracedense N` samples every tic until tic N.
@@ -387,12 +397,15 @@ worlds in frame:
   stopped, so its own list of monsters, frozen there, holds their addresses,
   the same in every world after a fork (only what existed at the fork can be
   found this way). The reads go from each world into it: each world's bot
-  memory (15 reads), then each of
-  the 18 monsters in the 14 others (252): 267, all at the same addresses (one page
-  for the bot memory, 8 for the monsters). The survivor had already seen every
-  monster the others killed, so nothing comes from them; the union of the bot
-  memories goes, by the shared mailbox, to the survivor, which writes it into its
-  one page: 6 rooms it had never been in. The other 14 exit.
+  memory (15 reads), then each of the 18 monsters in the 14 others (252), then
+  the level's lines in the 14 others, where each keeps its automap (14): 281, all
+  at the same addresses. The survivor had already seen every monster the others
+  killed, so nothing comes from them; their automaps are empty, as nobody watched
+  the run; the union of the bot memories goes, by the shared mailbox, to the
+  survivor, which writes it into its own memory: 6 rooms it had never been in.
+  The other 14 exit. (The page in the repository was built before the collapse
+  read the automaps: it shows 267 reads, one page for the bot memory and 8 for
+  the monsters. Rebuilding it takes root, as tracing does.)
 
 `tools/export_stage.py`, `tools/doom_assets.py` and `tools/build_underneath.py`
 build the page from three traced runs (the test map, MAP01, and MAP01 again,
@@ -413,8 +426,9 @@ drawn) and Freedoom's IWAD.
   would take 243 MB. About 80 pages per extra universe. Just before the collapse,
   4,062 of a universe's 4,149 pages exist once, shared by all 15; 87 differ, 56 of
   them in 15 versions.
-- **The collapse** reads 267 objects and memories at the same addresses in every
-  universe, in 12 ms (traced). Memory drops to 4,149 pages.
+- **The collapse** reads 281 objects, memories and automaps at the same addresses
+  in every universe, in 12 ms (traced; its 14 automap reads, added since, take no
+  measurable time). Memory drops to 4,149 pages.
 
 **Reading can copy.** The first tracer read pages with `process_vm_readv`, the
 call the collapse uses. Since Linux 5.19 it pins what it reads, and the kernel
@@ -594,6 +608,11 @@ can:
   played, through the same `process_vm_readv` merge as before (monsters killed
   anywhere are dead here, and the automap gains the rooms the others saw).
 
+Timelines are numbered in the order they split off (0, 1, 2, ...), and that
+number is the one in the captions, on the treemap, in the summary, and in the
+choice of colour. The logs (`.events.csv`, `.play.csv`) keep the slot each one
+runs in.
+
 When the played timeline dies or leaves the level, the treemap opens to pick
 another. Esc ends the session.
 
@@ -616,11 +635,25 @@ timeline's commands. `-mvplayback FILE` replays it, headless or drawn
 collapse. `-mvplaybot` lets the bot play instead (it splits at doorways, plays
 a stint in each timeline, and collapses at `-mvplaycollapse P`).
 
-Measured on MAP01, skill 3. The bot as player (`-mvplaycap 4 -mvplaystint 700
--mvplaycollapse 6000`): 6,931 tics of play, 4 timelines, 3 splits, 8 switches,
-one collapse (61 reads; 4 monsters killed by it; 25 rooms and 298 automap lines
-inherited), then the exit. 10 echoes checked at their end, 0 mismatches. Its
-replay is identical, row for row. A player at the keyboard (scripted, through a
+The automap lines a collapse is logged as handing on are counted from the run
+itself: the lines around the rooms the survivor learns of, that were not
+around a room it knew. What its other selves drew goes onto its automap too,
+but is not counted. Drawing depends on what was on screen, so counting it made a
+live session, its headless replay and its recording disagree.
+
+Replaying the bot's session, the bot thinks again beside the recording, its
+commands unused: it remembers what it remembered, and a collapse hands on the
+same rooms. The recording says who played (`player bot`, and how many wall
+screens the bot saw: replay on the same map, with `-mvnoscreens` only if the
+session had it, or the game replays the same but the bot's memory may not). For
+a recording made before that line, add `-mvplaybot` to the replay.
+
+Measured on MAP01, skill 3, with the six screens `tools/screens.py` picks from
+the run with a collapse at tic 3400. The bot as player (`-mvplaycap 4
+-mvplaystint 700 -mvplaycollapse 6000`): 6,999 tics of play, 4 timelines, 3
+splits, 8 switches, one collapse (61 reads; 4 monsters killed by it; 25 rooms
+and 199 automap lines inherited), then the exit. 10 echoes checked at their end, 0 mismatches. Its
+replay is identical, row for row and event for event. A player at the keyboard (scripted, through a
 virtual X display: walk, split twice, switch twice through the treemap,
 collapse, quit): 995 tics, replay identical (1,927 rows).
 

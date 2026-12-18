@@ -1893,3 +1893,8 @@ const void *Nav_Brain(size_t *size)
     *size = sizeof(nb);
     return &nb;
 }
+
+int Nav_Screens(void)
+{
+    return nscr;
+}

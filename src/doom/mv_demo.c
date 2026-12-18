@@ -80,6 +80,7 @@ typedef struct
     int      screen_cols[MVD_SLOTS_MAX];   // how many pixels of screen the last frame showed
     int      doubt[MVD_SLOTS_MAX];   // its bot is hesitating (a fork may follow)
     int      ghost_of[MVD_SLOTS_MAX];   // whose ghosts its last frame showed (-1: none)
+    int      name[MVD_SLOTS_MAX];    // the number it goes by: its slot, or in play mode its timeline
     int      gh_tic[MVD_SLOTS_MAX], gh_n[MVD_SLOTS_MAX], gh_diff[MVD_SLOTS_MAX], gh_drawn[MVD_SLOTS_MAX], gh_px[MVD_SLOTS_MAX], sc_px[MVD_SLOTS_MAX], sc_of[MVD_SLOTS_MAX];   // for the trace
     fixed_t  x[MVD_SLOTS_MAX], y[MVD_SLOTS_MAX];
     angle_t  ang[MVD_SLOTS_MAX];
@@ -158,7 +159,11 @@ static const uint8_t col_rgb[NCOL][3] = {
     {243, 115, 23}, {255, 155, 155}, {207, 0, 207}, {183, 159, 135}, {171, 171, 171}};
 static uint8_t col_ix[NCOL];        // nearest palette entries
 static int     col_ready;
-#define COLOR_OF(s) ((s) % NCOL)
+static int name_of(int s)
+{
+    return D && s >= 0 && s < MVD_SLOTS_MAX ? D->name[s] : s;
+}
+#define COLOR_OF(s) (name_of(s) % NCOL)
 static int  new_node(int slot);
 static void colours(void);
 static int  busy(int tic);
@@ -237,6 +242,7 @@ int MVD_Init(int slots)
     for (i = 0; i < MVD_SLOTS_MAX; i++)
     {
         D->twin[i] = D->parent[i] = D->ghost_of[i] = -1;
+        D->name[i] = i;
         D->buf[i] = -1;
     }
     D->status[0] = ST_LIVE;
@@ -749,7 +755,7 @@ void MVD_FoldResult(int into, int worlds, int rooms, int kills)
 {
     if (!on)
         return;
-    say(fold_done, "FOLD: %d WORLDS INTO TIMELINE %d", worlds, into);
+    say(fold_done, "FOLD: %d WORLDS INTO TIMELINE %d", worlds, name_of(into));
     note_until = fold_done + 70;
     M_snprintf(note + 40, sizeof(note) - 40, "IT REMEMBERS %d ROOMS MORE, %d MORE DEAD", rooms, kills);
 }
@@ -771,7 +777,7 @@ void MVD_Event(int tic, int kind, int slot, int other)
             tree_fork(slot, other);     // a seam opens inside its tile
             if (slot == watched || D->twin[watched] == other)
             {
-                say(tic, "FORK: TIMELINE %d WENT THE OTHER WAY", other, 0);
+                say(tic, "FORK: TIMELINE %d WENT THE OTHER WAY", name_of(other), 0);
                 if (slot == watched && !(fold_tic >= 0 && tic >= fold_tic - 70))
                 {
                     fork_until = tic + 105;     // both halves held, three seconds
@@ -785,7 +791,7 @@ void MVD_Event(int tic, int kind, int slot, int other)
             if (slot < MVD_SLOTS_MAX) { tile[slot].how = T_DEAD; tile[slot].since = tic; }
             // the watched world, its twin, or the one whose ghost is on view
             if (slot == watched || slot == D->twin[watched] || slot == shown_twin)
-                say(tic, "TIMELINE %d DIED", slot, 0);
+                say(tic, "TIMELINE %d DIED", name_of(slot), 0);
             if (slot == shown_twin)
                 shown_twin = -1;
             break;
@@ -793,7 +799,7 @@ void MVD_Event(int tic, int kind, int slot, int other)
             D->status[slot] = ST_EXIT;
             if (slot < MVD_SLOTS_MAX) { tile[slot].how = T_EXIT; tile[slot].since = tic; }
             if (slot == watched || slot == D->twin[watched] || slot == shown_twin)
-                say(tic, "TIMELINE %d LEFT THE LEVEL", slot, 0);
+                say(tic, "TIMELINE %d LEFT THE LEVEL", name_of(slot), 0);
             if (slot == shown_twin)
                 shown_twin = -1;
             break;
@@ -807,7 +813,7 @@ void MVD_Event(int tic, int kind, int slot, int other)
                 tile[slot].into = other;
                 tree_remove(slot);
             }
-            if (slot == watched || slot == D->twin[watched]) say(tic, "TIMELINE %d MERGED INTO %d", slot, other);
+            if (slot == watched || slot == D->twin[watched]) say(tic, "TIMELINE %d MERGED INTO %d", name_of(slot), name_of(other));
             break;
         case MVD_COLLAPSE:              // slot collapsed into `other`
             D->status[slot] = ST_GONE;
@@ -920,6 +926,12 @@ void MVD_Play(int active)
         watched = active;
 }
 
+void MVD_Name(int slot, int number)
+{
+    if (on && slot >= 0 && slot < MVD_SLOTS_MAX)
+        D->name[slot] = number;
+}
+
 void MVD_Show(int slot, int shown)
 {
     if (on && slot >= 0 && slot < MVD_SLOTS_MAX && (D->status[slot] == ST_LIVE || D->status[slot] == ST_NONE))
@@ -968,7 +980,7 @@ static void direct(int tic, const int *live, int nslots)
                 screen_until = tic + 35;
                 watching_screen = 1;
                 say(tic, nscr ? "TIMELINE %d, LOOKING INTO TIMELINE %d" : "TIMELINE %d SEES THE GHOST OF TIMELINE %d",
-                    best, nscr ? D->twin[best] : D->ghost_of[best]);
+                    name_of(best), name_of(nscr ? D->twin[best] : D->ghost_of[best]));
                 shown_twin = nscr ? D->twin[best] : D->ghost_of[best];
                 return;
             }
@@ -1560,7 +1572,7 @@ static void draw_switcher(int tic)
                     comp[y * FW + x] = c;
         {
             char num[8];
-            M_snprintf(num, sizeof(num), "%d", s);
+            M_snprintf(num, sizeof(num), "%d", name_of(s));
             V_UseBuffer(comp);
             text(x0 + 3, y0 < 12 ? y0 + 12 : y0 + 3, num);
             V_RestoreBuffer();
@@ -1615,7 +1627,7 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
         && (nscr ? D->twin[watched] : D->ghost_of[watched]) != shown_twin)
     {
         shown_twin = nscr ? D->twin[watched] : D->ghost_of[watched];
-        say(tic, nscr ? "ON THE SCREEN: TIMELINE %d" : "THE GHOST: TIMELINE %d", shown_twin, 0);
+        say(tic, nscr ? "ON THE SCREEN: TIMELINE %d" : "THE GHOST: TIMELINE %d", name_of(shown_twin), 0);
     }
     // what was shown: tic, timeline, a screen shot?, automap?, screen pixels on view
     if (dirlog)
@@ -1623,7 +1635,7 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
                 b >= 0 ? D->screen_cols[watched] : 0, ntiles);
     memset(ovl, 0xff, sizeof(ovl));
     V_UseBuffer(ovl);
-    M_snprintf(line, sizeof(line), "TIMELINE %d   %d WORLD%s", watched, n, n == 1 ? "" : "S");
+    M_snprintf(line, sizeof(line), "TIMELINE %d   %d WORLD%s", name_of(watched), n, n == 1 ? "" : "S");
     text(2, 2, line);
     if (tic >= note_from && tic < note_until)
         text(2, 12, note);

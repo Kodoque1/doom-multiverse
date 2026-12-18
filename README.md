@@ -50,7 +50,7 @@ This is [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) with 
 |---|---|
 | timelines | 35 (34 forks); every one finished the level, none died |
 | first exit | tic 3569; folding at 3 worlds, tic 3193; tic 4505 for one marine that never forks |
-| collapse | 15 worlds into one: 267 memory reads, 12 ms |
+| collapse | 15 worlds into one: 281 memory reads, 12 ms |
 | memory | 15 worlds in 20.6 MB; as 15 copies, 243 MB. A world costs ~80 pages of its own |
 | moves like | the players in Freedoom's own demos: its view reverses 0.97 times a second, theirs 0.18 to 0.88 (the old bot: 1.51) |
 

@@ -31,7 +31,7 @@ from collections import defaultdict
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from navmesh import read_wad, write_wad, MAP_LUMPS    # noqa: E402
+from navmesh import read_wad, write_wad, gl_vertices, MAP_LUMPS    # noqa: E402
 from export_trace import load, kind_of, page_of        # noqa: E402
 
 CUT = 40          # one-sided walls are cut to this height: a dollhouse
@@ -51,12 +51,10 @@ def geometry(wad):
     lines = [struct.unpack_from("<HHhhhHH", L["LINEDEFS"], 14 * k) for k in range(len(L["LINEDEFS"]) // 14)]
     sides = [struct.unpack_from("<hh8s8s8sh", L["SIDEDEFS"], 30 * k) for k in range(len(L["SIDEDEFS"]) // 30)]
     secs = [struct.unpack_from("<hh8s8shhh", L["SECTORS"], 26 * k) for k in range(len(L["SECTORS"]) // 26)]
-    gv = L["GL_VERT"]
-    glverts = [(x / 65536.0, y / 65536.0) for x, y in
-               (struct.unpack_from("<ii", gv, 4 + 8 * k) for k in range((len(gv) - 4) // 8))]
-    vert = lambda v: glverts[v & 0x7FFF] if v & 0x8000 else verts[v]
     segs = [struct.unpack_from("<HHHHH", L["GL_SEGS"], 10 * k) for k in range(len(L["GL_SEGS"]) // 10)]
     ssect = [struct.unpack_from("<HH", L["GL_SSECT"], 4 * k) for k in range(len(L["GL_SSECT"]) // 4)]
+    glverts, _ = gl_vertices(L, verts, lines, segs, ssect)      # as navmesh.py: some zdbsp builds misplace them
+    vert = lambda v: glverts[v & 0x7FFF] if v & 0x8000 else verts[v]
     cells = []
     for count, first in ssect:
         sec = -1
@@ -253,10 +251,11 @@ def memory(prefix, dense):
     allw = [len(l) - 1 for l in W[2:]]
     cost = list(csv.DictReader(open(prefix + ".cost.csv")))
     # the collapse, read by read: [slot, page, what] (what: 0 bot memory, 1 monster,
-    # 2 written back into the survivor: a monster, 3: its bot memory), with a count
+    # 2 written back into the survivor: a monster, 3: its bot memory, 4 the level's
+    # lines, which hold a world's automap), with a count
     reads = []
     if os.path.exists(prefix + ".reads.csv"):
-        what = {"brain": 0, "monster": 1, "write_monster": 2, "write_brain": 3}
+        what = {"brain": 0, "monster": 1, "write_monster": 2, "write_brain": 3, "automap": 4}
         cnt = defaultdict(int)
         for r in csv.DictReader(open(prefix + ".reads.csv")):
             for pg in span(int(r["addr"], 16), int(r["size"])):

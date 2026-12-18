@@ -60,6 +60,92 @@ def write_wad(path, entries):
             f.write(struct.pack("<ii8s", o, n, name.encode().ljust(8, b"\0")))
 
 
+def fix_gl_vertices(glverts, verts, lines, segs, ssect, seg_cell, nodes):
+    """Put back, in place, the GL vertices zdbsp did not put where its segs are.
+
+    Some zdbsp builds write GL_VERT wrong: Ubuntu's 1.19 (built with GCC 15) left
+    286 of MAP01's 424 at (0, 0) and the rest within a unit of it, which drew
+    cells and portals out to the origin and walked the bot into walls. Every GL
+    vertex is also where the lines of the segs that meet there cross. A seg along
+    a wall lies on that wall's linedef. A miniseg between two cells lies on the
+    partition that first set those cells apart: the node where their paths down
+    the BSP part. A vertex zdbsp got right lies on all of those lines and is kept
+    as it is. Returns how many were moved."""
+    up = {}                           # BSP child -> parent; a subsector is ("ss", n)
+    for n, nd in enumerate(nodes):
+        for child in nd[12:14]:
+            up[("ss", child & 0x7FFF) if child & 0x8000 else child] = n
+
+    def path_up(c):
+        out, n = [], up.get(("ss", c))
+        while n is not None:
+            out.append(n)
+            n = up.get(n)
+        return out
+
+    paths = [path_up(c) for c in range(len(ssect))]
+
+    def support(s):                   # the line seg s lies on: (x, y, dx, dy)
+        v1, v2, line, side, partner = segs[s]
+        if line != 0xFFFF:
+            (x1, y1), (x2, y2) = verts[lines[line][0]], verts[lines[line][1]]
+            return (x1, y1, x2 - x1, y2 - y1)
+        if partner == 0xFFFF or s not in seg_cell or partner not in seg_cell:
+            return None
+        theirs = set(paths[seg_cell[partner]])
+        for n in paths[seg_cell[s]]:
+            if n in theirs:
+                return tuple(nodes[n][:4])
+        return None
+
+    def off(p, ln):
+        x, y, dx, dy = ln
+        return abs((p[0] - x) * dy - (p[1] - y) * dx) / math.hypot(dx, dy)
+
+    meet = {}                         # GL vertex -> the lines of the segs that end there
+    for s, seg in enumerate(segs):
+        ln = support(s)
+        if ln is not None:
+            for v in seg[:2]:
+                if v & 0x8000:
+                    meet.setdefault(v & 0x7FFF, []).append(ln)
+
+    moved = 0
+    for k, lns in meet.items():
+        if max(off(glverts[k], ln) for ln in lns) < 1.0:
+            continue                  # zdbsp's own (its partitions are whole units here)
+        best, pair = 1e-3, None       # the two lines crossing most squarely
+        for i in range(len(lns)):
+            for j in range(i + 1, len(lns)):
+                a, b = lns[i], lns[j]
+                sin = abs(a[2] * b[3] - a[3] * b[2]) / (math.hypot(a[2], a[3]) * math.hypot(b[2], b[3]))
+                if sin > best:
+                    best, pair = sin, (a, b)
+        if pair is None:
+            raise SystemExit("GL vertex %d is off its segs' line and cannot be placed from the nodes" % k)
+        a, b = pair
+        t = ((b[0] - a[0]) * b[3] - (b[1] - a[1]) * b[2]) / (a[2] * b[3] - a[3] * b[2])
+        glverts[k] = (a[0] + t * a[2], a[1] + t * a[3])
+        if max(off(glverts[k], ln) for ln in lns) >= 1.0:
+            raise SystemExit("GL vertex %d: its segs' lines do not meet at one point" % k)
+        moved += 1
+    return moved
+
+
+def gl_vertices(L, verts, lines, segs, ssect):
+    """The GL vertices of a zdbsp -G build (its lumps L), each where its segs meet:
+    fix_gl_vertices puts back those zdbsp did not. Returns (vertices, how many moved)."""
+    gv = L["GL_VERT"]
+    if gv[:4] != b"gNd2":
+        raise SystemExit("unexpected GL_VERT format %r" % gv[:4])
+    glverts = [(x / 65536.0, y / 65536.0) for x, y in
+               (struct.unpack_from("<ii", gv, 4 + 8 * k) for k in range((len(gv) - 4) // 8))]
+    seg_cell = {s: c for c, (count, first) in enumerate(ssect) for s in range(first, first + count)}
+    gn = L["GL_NODES"]
+    nodes = [struct.unpack_from("<hhhh8hHH", gn, 28 * k) for k in range(len(gn) // 28)]
+    return glverts, fix_gl_vertices(glverts, verts, lines, segs, ssect, seg_cell, nodes)
+
+
 def main():
     iwad, mapname, out = sys.argv[1:4]
     lumps = read_wad(iwad)
@@ -81,12 +167,6 @@ def main():
     sides = [struct.unpack_from("<hh8s8s8sh", L["SIDEDEFS"], 30 * k) for k in range(len(L["SIDEDEFS"]) // 30)]
     nss = len(L["SSECTORS"]) // 4
 
-    gv = L["GL_VERT"]
-    if gv[:4] != b"gNd2":
-        raise SystemExit("unexpected GL_VERT format %r" % gv[:4])
-    glverts = [(x / 65536.0, y / 65536.0) for x, y in
-               (struct.unpack_from("<ii", gv, 4 + 8 * k) for k in range((len(gv) - 4) // 8))]
-
     def vert(v):
         return glverts[v & 0x7FFF] if v & 0x8000 else verts[v]
 
@@ -101,6 +181,11 @@ def main():
     for c, (count, first) in enumerate(ssect):
         for s in range(first, first + count):
             seg_cell[s] = c
+
+    glverts, nfixed = gl_vertices(L, verts, lines, segs, ssect)
+    if nfixed:
+        print("zdbsp left %d of its %d GL vertices off its own lines: placed from the nodes instead"
+              % (nfixed, len(glverts)))
 
     def cell_sector(c):
         count, first = ssect[c]
