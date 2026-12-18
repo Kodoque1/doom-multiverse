@@ -7,9 +7,11 @@ DIRLOG is the director's log (-mvdirlog), RUN_PREFIX the run's logs (-mvout).
 The recording has one frame per tic. The reel keeps, in order:
   - the first three seconds, then the first fork (from two seconds before it)
   - the first time the automap opens on more than one world
-  - the best screen shots (default 6): the runs where the watched marine has a
+  - the best screen shots (default 3): the runs where the watched marine has a
     screen in view, ranked by how big the screen gets, each cut around that
-    frame (sprites drawn in front of a screen are not known to the count)
+    frame (sprites drawn in front of a screen are not known to the count), up
+    to seven seconds, never reaching into another timeline's shot: a timeline
+    keeps the screen long enough to be told apart from the next
   - every collapse: the worlds side by side, the fold, the survivor's map
   - a watched marine leaving the level
 """
@@ -22,7 +24,7 @@ import tempfile
 
 def main():
     rec, dirlog, run, out = sys.argv[1:5]
-    nshots = int(sys.argv[5]) if len(sys.argv) > 5 else 6
+    nshots = int(sys.argv[5]) if len(sys.argv) > 5 else 3
     rows = [list(map(int, l.split()))[:5] for l in open(dirlog)]      # tic watched screen map pixels [strips]
     events = list(csv.DictReader(open(run + ".events.csv")))
     last = rows[-1][0]
@@ -37,7 +39,7 @@ def main():
         b = a
         while b + 1 in set(maps) and b - a < 105:
             b += 1
-        segs.append((a, b))
+        segs.append((a - 35, b))            # with a second of the view it opens from
 
     # screen shots: contiguous runs on one timeline, cut around the peak
     shots, cur = [], None
@@ -52,9 +54,18 @@ def main():
             shots.append(cur)
     shots = [s for s in shots if s["b"] - s["a"] >= 35 and s["px"] >= 600]
     shots.sort(key=lambda s: -s["px"])
+    watched = {t: w for t, w, sc, mp, px in rows}
+
+    def on(t, w, d):                    # how far from t the director stays on w
+        while watched.get(t + d) == w:
+            t += d
+        return t
     picked = []
     for s in shots:
-        a, b = max(s["a"] - 20, s["peak"] - 70), min(s["b"] + 10, s["peak"] + 50)
+        a = max(on(s["peak"], s["w"], -1), s["peak"] - 140)
+        b = min(on(s["peak"], s["w"], 1), s["peak"] + 105)
+        if b - a < 140:                 # under four seconds: a flash, not a shot
+            continue
         if all(b < pa or a > pb for pa, pb in picked):
             picked.append((a, b))
         if len(picked) == nshots:
@@ -64,11 +75,10 @@ def main():
     # every collapse: the strips opening, the fold, what it inherited, its map
     for c in sorted({int(e["tic"]) for e in events if e["event"] == "collapse"}):
         segs.append((c - 80, min(last, c + 155)))
-    watched = {t: w for t, w, sc, mp, px in rows}
     for e in events:
         t = int(e["tic"])
         if e["event"] == "exit" and watched.get(t) == int(e["slot"]):
-            segs.append((t - 70, min(last, t + 45)))
+            segs.append((t - 105, min(last, t + 70)))
             break
 
     merged = []
@@ -91,7 +101,7 @@ def main():
                 fades.append("fade=t=out:st=%.3f:d=0.2" % ((b - a) / 35 - 0.2))
             subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "%.4f" % (a / 35), "-i", rec,
                             "-frames:v", str(b - a)] + (["-vf", ",".join(fades)] if fades else []) +
-                           ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                           ["-c:v", "libx264", "-preset", "slow", "-crf", "23", "-tune", "animation",
                             "-pix_fmt", "yuv420p", "-r", "35", n], check=True)
             names.append(n)
         lst = os.path.join(td, "list.txt")

@@ -20,6 +20,7 @@ void MVD_FoldResult(int into, int worlds, int rooms, int kills);
 void MVD_End(void);
 void MVD_Play(int active);              // play mode: the watched world is the one played
 void MVD_Show(int slot, int shown);     // play mode: a timeline not born yet at this game tic is hidden
+void MVD_Name(int slot, int number);    // play mode: the timeline a slot holds, as shown
 #include "d_ticcmd.h"
 int  MVD_Human(void);                   // play mode: a window to play in (-mvdemo)
 void MVD_Input(ticcmd_t *cmd, int *split, int *switch_to, int *collapse, int *quit);

@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Doom Multiverse: a session</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0b0d;--ink:#ece9e4;--mute:#8d8880;--line:#26262a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Inter,sans-serif}
+body{display:flex;flex-direction:column;min-height:100vh}
+#stage{position:relative;flex:1 1 auto;min-height:62vh;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#ov{touch-action:none}
+#text{flex:0 0 auto;padding:6px 28px 4px;max-width:1100px;width:100%;margin:0 auto;display:flex;align-items:baseline;gap:18px;flex-wrap:wrap;min-height:64px}
+h1{font:400 32px/1.2 DoomHUD,ui-sans-serif,system-ui,sans-serif;margin:0;letter-spacing:0}
+#detail{margin:0;color:var(--mute);font-size:15px;flex:1 1 320px}
+nav{display:flex;align-items:center;gap:10px;padding:10px 28px 18px;max-width:1100px;width:100%;margin:0 auto;flex-wrap:wrap}
+nav button{font:inherit;font-size:15px;color:var(--ink);background:#17171a;border:1px solid var(--line);border-radius:8px;padding:6px 14px;cursor:pointer}
+nav button:hover{background:#202024}
+nav button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
+nav button[aria-pressed="true"]{background:#2a2a30;border-color:#4a4a52}
+.group{display:flex;gap:4px}
+#play{min-width:84px}
+#clock{margin-left:auto;color:var(--mute);font-variant-numeric:tabular-nums;font-size:15px}
+#by{max-width:1100px;width:100%;margin:-8px auto 0;padding:0 28px 12px;text-align:right;font-size:13px;color:var(--mute)}
+#by a{color:inherit;text-decoration:none;border-bottom:1px solid #3a3a40}
+#by a:hover,#by a:focus-visible{color:var(--ink)}
+@media (max-width:640px){#stage{min-height:55vh}h1{font-size:24px}#text{padding:6px 16px 2px;gap:6px}nav{padding:8px 16px 14px}#detail{font-size:14px}#by{padding:0 16px 10px}}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="gl" aria-hidden="true"></canvas><canvas id="ov" role="img" aria-label="The level in 3D, with the marine of every timeline"></canvas></div>
+<div id="text" aria-live="polite"><h1 id="title"></h1><p id="detail"></p></div>
+<nav aria-label="Playback">
+  <button id="play">Play</button>
+  <div class="group" role="group" aria-label="Speed">
+    <button data-speed="1" aria-pressed="true">1×</button><button data-speed="2" aria-pressed="false">2×</button><button data-speed="4" aria-pressed="false">4×</button>
+  </div>
+  <div class="group" role="group" aria-label="View">
+    <button data-view="follow" aria-pressed="true">Follow</button><button data-view="level" aria-pressed="false">Whole level</button>
+  </div>
+  <span id="clock"></span>
+</nav>
+<footer id="by">Made with <a href="https://github.com/Kodoque1/doom-multiverse" target="_blank" rel="noopener">Doom Multiverse</a> · by <a href="https://x.com/KODOQUE" target="_blank" rel="noopener author">@KODOQUE</a></footer>
+<script>
+// A session of Doom Multiverse's play mode (-mvplay), on the level in 3D, on one
+// clock: the game's. It was played one timeline at a time; here every timeline
+// runs side by side through its own history, as if all had run at once, and
+// one never played further waits where it was left. tools/export_session.py
+// writes DATA from the session's replay,
+// tools/build_session.py puts it here (./play.sh view does both). The level, the
+// faces and the camera are viewer/underneath.src.html's, without its memory.
+const DATA = /*DATA*/null;
+// Doom's own: the status bar font and the marine's face, from Freedoom's IWAD (tools/doom_assets.py)
+const ASSETS = /*ASSETS*/null;
+const b64 = x => Uint8Array.from(atob(x), c => c.charCodeAt(0));
+const HUD = new FontFace("DoomHUD", b64(ASSETS.font).buffer);
+document.fonts.add(HUD); HUD.load();
+const FACES = new Image(); FACES.src = "data:image/png;base64," + ASSETS.faces.png;
+const glc = document.getElementById("gl"), ov = document.getElementById("ov"), g = ov.getContext("2d");
+const C = {bg:"#0b0b0d", ink:"#ece9e4", mute:"#8d8880", read:"#5fe3e0", exit:"#c48cff", dead:"#ff5a4f", frame:"#3a3a40"};
+// Each timeline its colour, by its number, as in the game: Doom's marine colours
+// (green, red, brown), six from its palette's ramps, its grey marine last.
+const WCOL = ["#5bbf4f", "#cb0000", "#bf7b4b", "#ebdb57", "#5353ff", "#f37317", "#ff9b9b", "#cf00cf", "#b79f87", "#ababab"];
+const wc = n => WCOL[n % WCOL.length];
+const wrgb = n => { const h = wc(n); return [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255); };
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+const lerp = (a, b, x) => a + (b - a) * x;
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const fmt = n => Math.round(n).toLocaleString("en");
+const clock = t => { const s = Math.floor(t / 35); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+let W = 0, H = 0, DPR = 1, phone = false;
+
+function text(s, x, y, o = {}) {
+  g.font = `${o.size || 12}px DoomHUD,ui-sans-serif,system-ui,sans-serif`;
+  g.fillStyle = o.color || C.mute; g.textAlign = o.align || "left"; g.textBaseline = "alphabetic";
+  g.fillText(s, x, y);
+}
+
+// ------------------------------------------------------------------ the session
+const S = DATA, TL = S.timelines, END = Math.max(1, S.end), BOT = S.player === "bot";
+const byN = {};
+TL.forEach((L, i) => { L.i = i; L.len = L.t1 - L.t0 + 1; byN[L.n] = L; });
+const COLL = S.events.filter(e => e[1] === "collapse");          // [tic, "collapse", into, worlds, reads, rooms, automap, killed]
+const folded = K => TL.filter(L => L.end[1] === "collapse" && L.end[0] === K[0]);
+const JUMP = 64;                                   // more than this in one tic: a teleporter
+// m: moving through its history; w: waiting where its history ends (never played
+// further); null: not born yet, or gone (folded, dead, out)
+function stateAt(L, t) {
+  if (t < L.born || (L.end[1] === "end" ? t > L.end[0] : t >= L.end[0])) return null;
+  return t <= L.t1 ? "m" : "w";
+}
+function at(L, t) {                                // where its marine is at game tic t
+  const k = clamp(t, L.t0, L.t1) - L.t0, i = Math.floor(k), j = Math.min(L.len - 1, i + 1);
+  let f = k - i, fog = 1;
+  if (Math.abs(L.xy[2 * j] - L.xy[2 * i]) + Math.abs(L.xy[2 * j + 1] - L.xy[2 * i + 1]) > JUMP) { fog = Math.abs(f - 0.5) * 2; f = f < 0.5 ? 0 : 1; }
+  return [lerp(L.xy[2 * i], L.xy[2 * j], f), lerp(L.xy[2 * i + 1], L.xy[2 * j + 1], f), lerp(L.z[i], L.z[j], f), fog];
+}
+const lastOf = L => at(L, L.t1);
+
+// ------------------------------------------------------------------ projection: one fixed isometric angle
+let ROT = [1, 0, 1, 0];
+function setAngle(yaw, el) { ROT = [Math.cos(yaw), Math.sin(yaw), Math.cos(el), Math.sin(el)]; }
+function uvd(x, y, z) {
+  const u = x * ROT[0] + y * ROT[1], d = -x * ROT[1] + y * ROT[0];
+  return [u, d * ROT[3] + z * ROT[2], d * ROT[2] - z * ROT[3]];
+}
+const cam = {u: 0, v: 0, zoom: 0.2, cx: 0, cy: 0, fresh: true};
+function P(x, y, z) { const [u, v] = uvd(x, y, z); return [cam.cx + (u - cam.u) * cam.zoom, cam.cy - (v - cam.v) * cam.zoom]; }
+// glide the camera so that these points fill the box
+function follow(pts, box, minExt, dt, maxZoom = 1.6) {
+  let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+  for (const p of pts) { const [u, v] = uvd(p[0], p[1], p[2]); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+  if (u0 > u1) return;
+  const zoom = Math.min(maxZoom, box.w * 0.84 / Math.max(u1 - u0, minExt), box.h * 0.8 / Math.max(v1 - v0, minExt * 0.55));
+  // a box with no size (a tab not shown yet) gives no zoom: a NaN would stick for good
+  if (!(zoom > 0 && isFinite(zoom))) return;
+  if (!(cam.zoom > 0 && isFinite(cam.zoom))) cam.fresh = true;
+  const a = cam.fresh || reduce ? 1 : 1 - Math.exp(-dt * 2.6);
+  cam.u = lerp(cam.u, (u0 + u1) / 2, a); cam.v = lerp(cam.v, (v0 + v1) / 2, a);
+  cam.zoom = Math.exp(lerp(Math.log(cam.zoom), Math.log(zoom), a));
+  cam.cx = lerp(cam.cx, box.x + box.w / 2, a); cam.cy = lerp(cam.cy, box.y + box.h / 2, a);
+  cam.fresh = false;
+}
+
+// ------------------------------------------------------------------ WebGL: the level, and every path
+const gl = glc.getContext("webgl", {antialias: true, alpha: false});
+const VS_MESH = `attribute vec3 aPos; attribute vec3 aCol; uniform vec4 uRot, uCam, uView; uniform vec2 uDepth; varying vec3 vCol;
+void main(){ float u=aPos.x*uRot.x+aPos.y*uRot.y; float d=-aPos.x*uRot.y+aPos.y*uRot.x; float v=d*uRot.w+aPos.z*uRot.z; float dep=d*uRot.z-aPos.z*uRot.w;
+  float px=uView.z+(u-uCam.x)*uCam.z, py=uView.w-(v-uCam.y)*uCam.z;
+  gl_Position=vec4(px/uView.x*2.-1., 1.-py/uView.y*2., (dep-uDepth.x)/(uDepth.y-uDepth.x)*2.-1., 1.); vCol=aCol; }`;
+const FS_MESH = `precision mediump float; varying vec3 vCol; void main(){ gl_FragColor=vec4(vCol,1.); }`;
+// A path is a ribbon of constant width on screen; the shader shows the part of
+// it that lies between (now - window) and now.
+const VS_TRAIL = `attribute vec3 aA, aB, aC; attribute vec2 aP, aTT; uniform vec4 uRot, uCam, uView; uniform float uWidth; varying float vT; varying vec3 vC;
+vec2 px(vec3 p){ float u=p.x*uRot.x+p.y*uRot.y; float d=-p.x*uRot.y+p.y*uRot.x; float v=d*uRot.w+p.z*uRot.z; return vec2(uView.z+(u-uCam.x)*uCam.z, uView.w-(v-uCam.y)*uCam.z); }
+void main(){ vec2 a=px(aA), b=px(aB), dir=b-a; float l=length(dir); dir = l>1e-4 ? dir/l : vec2(1.,0.);
+  vec2 p=mix(a,b,aP.x)+vec2(-dir.y,dir.x)*aP.y*uWidth*.5; vT=mix(aTT.x,aTT.y,aP.x); vC=aC;
+  gl_Position=vec4(p.x/uView.x*2.-1., 1.-p.y/uView.y*2., 0., 1.); }`;
+const FS_TRAIL = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform vec4 uColor; uniform vec3 uTime; varying float vT; varying vec3 vC;
+void main(){ float age=uTime.x-vT; if(age<0.||age>uTime.y) discard; gl_FragColor=vec4(vC, uColor.a*(uTime.z>0. ? 1.-age/uTime.y : 1.)); }`;
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  const U = {}, A = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; U[n] = gl.getUniformLocation(p, n); }
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_ATTRIBUTES); i++) { const n = gl.getActiveAttrib(p, i).name; A[n] = gl.getAttribLocation(p, n); }
+  return {p, U, A};
+}
+const PM = gl ? program(VS_MESH, FS_MESH) : null, PT = gl ? program(VS_TRAIL, FS_TRAIL) : null;
+
+// floors lit by height, walls by which way they face; each timeline's path
+function build() {
+  const m = S.mesh, v = [], [bx0, by0, bx1, by1] = m.bounds, zs = [];
+  for (let i = 0; i < m.floors.length;) { zs.push(m.floors[i]); i += 2 + 2 * m.floors[i + 1]; }
+  zs.sort((a, b) => a - b);
+  const zlo = zs[Math.floor(zs.length * 0.05)], zhi = Math.max(zlo + 1, zs[Math.floor(zs.length * 0.95)]);
+  for (let i = 0; i < m.floors.length;) {
+    const z = m.floors[i], n = m.floors[i + 1], k = i + 2, s = 0.10 + 0.10 * clamp((z - zlo) / (zhi - zlo), 0, 1);
+    for (let j = 1; j < n - 1; j++)
+      for (const q of [0, j, j + 1]) v.push(m.floors[k + 2 * q], m.floors[k + 2 * q + 1], z, s, s, s * 1.08);
+    i = k + 2 * n;
+  }
+  for (let i = 0; i < m.walls.length; i += 6) {
+    const [x1, y1, x2, y2, z0, z1] = m.walls.slice(i, i + 6), l = Math.hypot(x2 - x1, y2 - y1) || 1;
+    const s = 0.19 + 0.15 * Math.abs((y2 - y1) / l * 0.8 - (x2 - x1) / l * 0.6);
+    for (const [x, y, z] of [[x1, y1, z0], [x2, y2, z0], [x2, y2, z1], [x1, y1, z0], [x2, y2, z1], [x1, y1, z1]]) v.push(x, y, z, s, s, s * 1.08);
+  }
+  const t = [];
+  for (const L of TL) {
+    const [cr, cg, cb] = wrgb(L.n);
+    for (let i = 0; i + 1 < L.len; i++) {
+      const p = L.t0 + i, ax = L.xy[2 * i], ay = L.xy[2 * i + 1], bx = L.xy[2 * i + 2], by = L.xy[2 * i + 3];
+      if (Math.abs(bx - ax) + Math.abs(by - ay) > JUMP) continue;                      // a teleporter
+      for (const [e, sd] of [[0, -1], [1, -1], [1, 1], [0, -1], [1, 1], [0, 1]])
+        t.push(ax, ay, L.z[i] + 6, bx, by, L.z[i + 1] + 6, e, sd, p, p + 1, cr, cg, cb);
+    }
+  }
+  const o = {nMesh: v.length / 6, nTrail: t.length / 13, pts: [], corners: []};
+  if (gl) {
+    o.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.vbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+    o.tbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, o.tbo); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(t), gl.STATIC_DRAW);
+  }
+  for (let i = 0; i < m.floors.length;) { o.pts.push([m.floors[i + 2], m.floors[i + 3], m.floors[i]]); i += 2 + 2 * m.floors[i + 1]; }
+  o.pts = o.pts.filter(p => p[2] >= zlo - 40);
+  for (const x of [bx0, bx1]) for (const y of [by0, by1]) for (const z of [m.bounds[4], m.bounds[5] + 60]) o.corners.push([x, y, z]);
+  return o;
+}
+const GLV = build();
+function camUniforms(pr) {
+  gl.uniform4f(pr.U.uRot, ROT[0], ROT[1], ROT[2], ROT[3]);
+  gl.uniform4f(pr.U.uCam, cam.u, cam.v, cam.zoom, 0);
+  gl.uniform4f(pr.U.uView, W, H, cam.cx, cam.cy);
+}
+function drawGL(trail) {
+  let d0 = 1e9, d1 = -1e9;
+  for (const c of GLV.corners) { const d = uvd(c[0], c[1], c[2])[2]; d0 = Math.min(d0, d); d1 = Math.max(d1, d); }
+  for (const n of ["aA", "aB", "aP", "aTT", "aC"]) if (PT.A[n] !== undefined) gl.disableVertexAttribArray(PT.A[n]);
+  gl.useProgram(PM.p); camUniforms(PM);
+  gl.uniform2f(PM.U.uDepth, d0 - 50, d1 + 50);
+  gl.bindBuffer(gl.ARRAY_BUFFER, GLV.vbo);
+  gl.enableVertexAttribArray(PM.A.aPos); gl.vertexAttribPointer(PM.A.aPos, 3, gl.FLOAT, false, 24, 0);
+  gl.enableVertexAttribArray(PM.A.aCol); gl.vertexAttribPointer(PM.A.aCol, 3, gl.FLOAT, false, 24, 12);
+  gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+  gl.drawArrays(gl.TRIANGLES, 0, GLV.nMesh);
+  gl.disableVertexAttribArray(PM.A.aPos); gl.disableVertexAttribArray(PM.A.aCol);
+  if (!GLV.nTrail) return;
+  gl.useProgram(PT.p); camUniforms(PT);
+  gl.uniform1f(PT.U.uWidth, trail.width); gl.uniform4f(PT.U.uColor, 1, 1, 1, trail.alpha);
+  gl.uniform3f(PT.U.uTime, trail.T, trail.window, trail.fade ? 1 : 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, GLV.tbo);
+  for (const [n, size, off] of [["aA", 3, 0], ["aB", 3, 12], ["aP", 2, 24], ["aTT", 2, 32], ["aC", 3, 40]]) {
+    gl.enableVertexAttribArray(PT.A[n]); gl.vertexAttribPointer(PT.A[n], size, gl.FLOAT, false, 52, off);
+  }
+  gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.drawArrays(gl.TRIANGLES, 0, GLV.nTrail);
+}
+// without WebGL: the walls' top edges, as lines
+function drawFlat() {
+  const w = S.mesh.walls;
+  g.strokeStyle = "#4a4a52"; g.lineWidth = 1; g.beginPath();
+  for (let i = 0; i < w.length; i += 6) { const a = P(w[i], w[i + 1], w[i + 5]), b = P(w[i + 2], w[i + 3], w[i + 5]); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); }
+  g.stroke();
+}
+
+// ------------------------------------------------------------------ marines
+// Each marine is its status bar face, as Doom picks it (st_stuff.c): five pain
+// levels by health, a glance left or right every half second, "ouch" when 20 or
+// more health goes at once, a grimace on a smaller hit, and the dead face.
+const FACE_DEAD = ASSETS.faces.names.indexOf("STFDEAD0");
+const hash = n => { n = Math.imul(n ^ (n >>> 16), 0x45d9f3b); n = Math.imul(n ^ (n >>> 16), 0x45d9f3b); return (n ^ (n >>> 16)) >>> 0; };
+function faceAt(L, T) {
+  const hp = L.hp;
+  let lo = 0, hi = hp.length / 2 - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; hp[2 * m] <= T ? lo = m : hi = m - 1; }
+  const h = hp[2 * lo + 1];
+  if (h <= 0) return FACE_DEAD;
+  const pain = Math.min(4, Math.floor((100 - Math.min(100, h)) * 5 / 101));
+  if (lo > 0 && T - hp[2 * lo] < 35 && h < hp[2 * lo - 1]) return pain * 8 + (hp[2 * lo - 1] - h >= 20 ? 5 : 7);
+  if (stateAt(L, T) === "w") return pain * 8;     // waiting, paused: looking straight ahead
+  return pain * 8 + hash(L.n * 7919 + Math.floor(T / 17)) % 3;
+}
+let faceH = 28;
+function marine(p, idx) {                           // a face whose chin is at p
+  const F = ASSETS.faces, h = faceH, w = h * F.w / F.h;
+  if (!FACES.complete) { g.fillStyle = C.ink; g.beginPath(); g.arc(p[0], p[1] - h / 2, h / 5, 0, 7); g.fill(); return; }
+  g.imageSmoothingEnabled = h < F.h;
+  g.drawImage(FACES, idx * F.w, 0, F.w, F.h, p[0] - w / 2, p[1] - h * 0.92, w, h);
+  g.imageSmoothingEnabled = true;
+}
+function ring(p, r, color, alpha = 1, lw = 1.5) {
+  g.strokeStyle = color; g.lineWidth = lw; g.globalAlpha = alpha; g.beginPath(); g.arc(p[0], p[1], r, 0, 7); g.stroke(); g.globalAlpha = 1;
+}
+// a pin standing on the floor, a face on top; returns where the chin is
+function standee(w, idx, alpha = 1) {
+  const a = P(w[0], w[1], w[2]), b = P(w[0], w[1], w[2] + 44), al = alpha * (w[3] ?? 1);
+  g.strokeStyle = C.mute; g.lineWidth = 1; g.globalAlpha = al * 0.6; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+  g.globalAlpha = al; marine(b, idx); g.globalAlpha = 1;
+  return b;
+}
+// A teleport cuts a path: its two ends are joined by a dotted arc in the timeline's colour.
+const JUMPS = [];
+for (const L of TL) for (let i = 0; i + 1 < L.len; i++) {
+  if (Math.abs(L.xy[2 * i + 2] - L.xy[2 * i]) + Math.abs(L.xy[2 * i + 3] - L.xy[2 * i + 1]) > JUMP)
+    JUMPS.push({n: L.n, t: L.t0 + i + 1, a: [L.xy[2 * i], L.xy[2 * i + 1], L.z[i]], b: [L.xy[2 * i + 2], L.xy[2 * i + 3], L.z[i + 1]]});
+}
+function drawJumps(T, window) {
+  g.setLineDash([2, 4]); g.lineWidth = 1.3;
+  for (const j of JUMPS) {
+    if (j.t > T || T - j.t > window) continue;
+    const a = P(j.a[0], j.a[1], j.a[2] + 6), b = P(j.b[0], j.b[1], j.b[2] + 6), lift = Math.min(60, Math.hypot(b[0] - a[0], b[1] - a[1]) * 0.35);
+    g.strokeStyle = wc(j.n); g.globalAlpha = 0.6 * (window < 1e9 ? 1 - (T - j.t) / window : 1);
+    g.beginPath(); g.moveTo(a[0], a[1]); g.quadraticCurveTo((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - lift, b[0], b[1]); g.stroke();
+  }
+  g.setLineDash([]); g.globalAlpha = 1;
+}
+function cross(p, color, r = 3.5) {
+  g.strokeStyle = color; g.lineWidth = 1.8; g.beginPath();
+  g.moveTo(p[0] - r, p[1] - r); g.lineTo(p[0] + r, p[1] + r); g.moveTo(p[0] + r, p[1] - r); g.lineTo(p[0] - r, p[1] + r); g.stroke();
+}
+
+// ------------------------------------------------------------------ the level at play tic T
+function drawLevel(T) {
+  const t = Math.floor(T), shown = TL.filter(L => stateAt(L, T));
+  faceH = (shown.length <= 4 ? 30 : 22) * (phone ? 0.75 : 1);
+  // the monsters killed, in the colour of the timeline they died in
+  for (const [p, n, x, y, z] of S.kills) if (p <= t) { g.globalAlpha = 0.9; cross(P(x, y, z + 4), wc(n)); }
+  for (const [k, x, y, z] of S.killed) if (t >= k) cross(P(x, y, z + 4), C.read);     // killed by a collapse
+  g.globalAlpha = 1;
+  drawJumps(T, view === "level" ? 1e9 : 420);
+  // deaths and exits stay where they happened
+  for (const L of TL) {
+    if (L.end[0] > t) continue;
+    const l = lastOf(L), p = P(l[0], l[1], l[2] + 44);
+    if (L.end[1] === "death") { g.globalAlpha = 0.8; marine(p, FACE_DEAD); g.globalAlpha = 1; }
+    if (L.end[1] === "exit") { g.fillStyle = C.exit; g.beginPath(); g.moveTo(p[0], p[1] - 5); g.lineTo(p[0] + 5, p[1]); g.lineTo(p[0], p[1] + 5); g.lineTo(p[0] - 5, p[1]); g.fill(); }
+  }
+  // the collapse: every other timeline is read, then gone into the survivor
+  for (const K of COLL) {
+    if (T < K[0] || T >= K[0] + 45) continue;
+    const f = ease((T - K[0]) / 40), sv = byN[K[2]], sw = at(sv, T) || lastOf(sv), sp = P(sw[0], sw[1], sw[2] + 44);
+    for (const L of folded(K)) {
+      const l = lastOf(L), a = P(l[0], l[1], l[2] + 44);
+      g.strokeStyle = C.read; g.globalAlpha = 0.55 * (1 - f * 0.7); g.lineWidth = 1;
+      g.beginPath(); g.moveTo(a[0], a[1] - faceH / 2); g.lineTo(sp[0], sp[1] - faceH / 2); g.stroke();
+      g.globalAlpha = 1 - f; marine([lerp(a[0], sp[0], f), lerp(a[1], sp[1], f)], faceAt(L, K[0] - 1)); g.globalAlpha = 1;
+    }
+    ring([sp[0], sp[1] - faceH * 0.46], faceH * 0.62 + f * 6, C.read, 1 - f * 0.5);
+  }
+  // every marine: those living their history, then those waiting where theirs ends
+  const order = shown.sort((a, b) => "wm".indexOf(stateAt(a, T)) - "wm".indexOf(stateAt(b, T)));
+  for (const L of order) {
+    const st = stateAt(L, T), w = at(L, T);
+    const p = standee(w, faceAt(L, T), st === "m" ? 1 : 0.55), fw = faceH * ASSETS.faces.w / ASSETS.faces.h;
+    const al = w[3] ?? 1;
+    g.globalAlpha = al;
+    text(String(L.n), p[0] + fw / 2 + 4, p[1] - faceH * 0.45, {color: wc(L.n), size: phone ? 12 : 14});
+    if (st === "w") {                                // waiting: paused
+      g.fillStyle = C.mute; const x = p[0] - fw / 2 - 10, y = p[1] - faceH * 0.7;
+      g.fillRect(x, y, 2.5, 9); g.fillRect(x + 4.5, y, 2.5, 9);
+    }
+    g.globalAlpha = 1;
+    // a split: the new timeline is born on the spot
+    if (L.parent >= 0 && T >= L.born && T < L.born + 24) ring([p[0], p[1] - faceH * 0.46], faceH * 0.62 + (T - L.born) * 1.1, wc(L.n), 1 - (T - L.born) / 24);
+  }
+}
+
+// ------------------------------------------------------------------ the strip: every timeline over game time
+let LY = {};
+function laneY(L) { return LY.y + 8 + (L.i + 0.5) * LY.lh; }
+const X = t => LY.x + clamp(t / END, 0, 1) * LY.w;
+function drawStrip(T) {
+  const pad = 8;
+  g.fillStyle = "rgba(11,11,13,0.86)"; g.fillRect(0, LY.y - 26, W, H - LY.y + 26);
+  for (const L of TL) {
+    // solid: its history; thin: waiting where it ends
+    const y = laneY(L), col = wc(L.n), th = clamp(LY.lh * 0.6, 2, 7), stop = L.end[0], h1 = Math.min(L.t1, stop);
+    g.fillStyle = col; g.fillRect(X(L.born), y - th / 2, Math.max(1, X(h1) - X(L.born)), th);
+    if (stop > L.t1) { g.strokeStyle = col; g.globalAlpha = 0.55; g.lineWidth = 1.5; g.beginPath(); g.moveTo(X(L.t1), y); g.lineTo(X(stop), y); g.stroke(); g.globalAlpha = 1; }
+    if (LY.lh >= 8 || L.i % Math.ceil(8 / LY.lh) === 0) text(String(L.n), LY.x - pad, y + 4, {align: "right", color: col, size: 12});
+    if (L.end[1] === "death") cross([X(L.end[0]), y], C.dead, 3);
+    if (L.end[1] === "exit") { g.fillStyle = C.exit; const x = X(L.end[0]); g.beginPath(); g.moveTo(x, y - 4); g.lineTo(x + 4, y); g.lineTo(x, y + 4); g.lineTo(x - 4, y); g.fill(); }
+  }
+  for (const e of S.events) {
+    const x = X(e[0]) + 0.5;
+    if (e[1] === "split" && byN[e[2]] && byN[e[3]]) {
+      g.strokeStyle = wc(e[3]); g.globalAlpha = 0.8; g.lineWidth = 1; g.beginPath(); g.moveTo(x, laneY(byN[e[2]])); g.lineTo(x, laneY(byN[e[3]])); g.stroke(); g.globalAlpha = 1;
+    } else if (e[1] === "collapse" && byN[e[2]]) {
+      const ys = folded(e).map(laneY), y0 = laneY(byN[e[2]]);
+      g.strokeStyle = C.read; g.lineWidth = 1.2;
+      g.beginPath(); g.moveTo(x, Math.min(y0, ...ys)); g.lineTo(x, Math.max(y0, ...ys)); g.stroke();
+      g.fillStyle = C.read; g.beginPath(); g.arc(x, y0, 3, 0, 7); g.fill();
+    }
+  }
+  const x = X(T) + 0.5;
+  g.strokeStyle = C.ink; g.lineWidth = 1; g.beginPath(); g.moveTo(x, LY.y - 4); g.lineTo(x, LY.y + LY.h); g.stroke();
+  text(clock(T), clamp(x, LY.x + 20, LY.x + LY.w - 20), LY.y - 8, {align: "center", color: C.ink});
+}
+
+// ------------------------------------------------------------------ what is happening
+const who = BOT ? "the bot" : "you";
+const plural = (n, one, many) => fmt(n) + " " + (n === 1 ? one : many);
+const NS = {split: 0, collapse: 0};
+for (const e of S.events) if (e[1] in NS) NS[e[1]]++;
+const SUMMARY = plural(TL.length, "timeline", "timelines") + " · " + plural(NS.split, "split", "splits") + " · " + plural(NS.collapse, "collapse", "collapses") +
+  " · " + fmt(S.end) + " game tics (" + clock(S.end) + "), played one timeline at a time in " + clock(S.play) + " with " + plural(S.switches, "switch", "switches");
+const INTRO = "Every timeline on one clock, the game's. " + (BOT ? "The bot" : "You") + " played them one at a time; here they run side by side, each through its own history.";
+// a timeline that waits from the tic it is born: said with its split
+const EVENTS = S.events.filter(e => !(e[1] === "stop" && byN[e[2]] && byN[e[2]].born === e[0]));
+function caption(T) {
+  const t = Math.floor(T);
+  if (t >= END) return ["The end", SUMMARY + "."];
+  let e = null;
+  for (const x of EVENTS) if (x[0] <= t && t - x[0] < 175) e = x;
+  if (e && e[1] === "split") {
+    const c = byN[e[3]];
+    return ["Split: timeline " + e[3], "At game tic " + fmt(e[0]) + " timeline " + e[2] + " forks: timeline " + e[3] + " is born, the same world on the same spot." +
+      (c && c.t1 === c.born ? " Nothing was played in it after that: it waits here, paused." : "")];
+  }
+  if (e && e[1] === "stop")
+    return ["Timeline " + e[2] + " waits", "Nothing was played in it after game tic " + fmt(e[0]) + ": it stands here, paused, while the others go on."];
+  if (e && e[1] === "collapse")
+    return ["Collapse: " + e[3] + " timelines into timeline " + e[2], "At its game tic " + fmt(e[0]) + ", " + fmt(e[4]) + " memory reads, in each world's own memory. Timeline " + e[2] + " learns " +
+      (e[5] ? plural(e[5], "room", "rooms") + " it had never been in and " : "") + plural(e[6], "line", "lines") + " of automap; " +
+      (e[7] ? plural(e[7], "monster", "monsters") + " dead elsewhere " + (e[7] === 1 ? "dies" : "die") + " in it." : "no monster dies in it that was not dead already.") + " The others are gone."];
+  if (e && e[1] === "death") return ["Timeline " + e[2] + " dies", "At game tic " + fmt(e[0]) + "."];
+  if (e && e[1] === "exit") return ["Timeline " + e[2] + " is out", "It leaves the level at game tic " + fmt(e[0]) + "."];
+  const m = TL.filter(L => stateAt(L, T) === "m").length, w = TL.filter(L => stateAt(L, T) === "w").length;
+  return [plural(m + w, "timeline", "timelines") + (w ? ", " + fmt(w) + " waiting" : ""), INTRO];
+}
+
+// ------------------------------------------------------------------ layout, playback, input
+let VIEWBOX = {};
+function fit() {
+  DPR = devicePixelRatio || 1; W = ov.clientWidth; H = ov.clientHeight; phone = W < 700;
+  for (const c of [glc, ov]) { c.width = Math.round(W * DPR); c.height = Math.round(H * DPR); }
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  setAngle((W > H ? 58 : -32) * Math.PI / 180, 40 * Math.PI / 180);
+  const m = phone ? 12 : 24, sh = clamp(18 + TL.length * 16, 56, phone ? 100 : 170), lab = 26;
+  LY = {x: m + lab, y: H - sh - 6, w: W - 2 * m - lab, h: sh};
+  LY.lh = (sh - 16) / TL.length;
+  VIEWBOX = {x: 0, y: 0, w: W, h: LY.y - 30};
+  cam.fresh = true;
+}
+let T = 0, playing = !reduce, speed = 1, view = "follow", last = performance.now(), scrubbing = false, lastTargets = null;
+const $ = id => document.getElementById(id);
+function setPlaying(on) {
+  if (on && T >= END) T = 0;
+  playing = on;
+  $("play").textContent = on ? "Pause" : "Play";
+}
+$("play").onclick = () => setPlaying(!playing);
+document.querySelectorAll("[data-speed]").forEach(b => b.onclick = () => {
+  speed = +b.dataset.speed;
+  document.querySelectorAll("[data-speed]").forEach(c => c.setAttribute("aria-pressed", c === b));
+});
+function setView(v) {
+  view = v;
+  document.querySelectorAll("[data-view]").forEach(c => c.setAttribute("aria-pressed", c.dataset.view === v));
+}
+document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => setView(b.dataset.view));
+addEventListener("keydown", e => {
+  if (e.target.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
+  if (e.key === " ") { e.preventDefault(); setPlaying(!playing); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); T = Math.min(END, T + 175); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); T = Math.max(0, T - 175); }
+  else if (e.key === "Home") T = 0;
+  else if (e.key === "End") T = END;
+  else if (e.key === "v" || e.key === "V") setView(view === "follow" ? "level" : "follow");
+});
+const local = e => { const r = ov.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+const inStrip = (x, y) => y >= LY.y - 20 && x >= LY.x - 10 && x <= LY.x + LY.w + 10;
+let wasPlaying = false;
+ov.addEventListener("pointerdown", e => {
+  const [x, y] = local(e);
+  if (!inStrip(x, y)) return;
+  scrubbing = true; wasPlaying = playing; playing = false; ov.setPointerCapture(e.pointerId);
+  T = clamp((x - LY.x) / LY.w, 0, 1) * END;
+});
+ov.addEventListener("pointermove", e => {
+  const [x, y] = local(e);
+  if (scrubbing) T = clamp((x - LY.x) / LY.w, 0, 1) * END;
+  ov.style.cursor = scrubbing || inStrip(x, y) ? "ew-resize" : "default";
+});
+ov.addEventListener("pointerup", () => { if (scrubbing) { scrubbing = false; setPlaying(wasPlaying && T < END); } });
+
+function targets(T) {
+  if (view === "level") return GLV.pts;
+  const K = COLL.find(K => T >= K[0] - 10 && T < K[0] + 60);
+  if (K) return [...folded(K).map(lastOf), at(byN[K[2]], T) || lastOf(byN[K[2]])].filter(Boolean);
+  // the timelines living their history; if none, every one there
+  let pts = TL.filter(L => stateAt(L, T) === "m").map(L => at(L, T));
+  if (!pts.length) pts = TL.filter(L => stateAt(L, T)).map(L => at(L, T));
+  return pts.length ? (lastTargets = pts) : lastTargets || GLV.pts;
+}
+
+function frame(now) {
+  if (ov.clientWidth !== W || ov.clientHeight !== H) fit();
+  if (!W || !H) { requestAnimationFrame(frame); return; }      // not shown yet
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
+  if (playing) { T += dt * 35 * speed; if (T >= END) { T = END; setPlaying(false); } }
+  follow(targets(T), VIEWBOX, view === "level" ? 1700 : 1000, dt, view === "level" ? 1.6 : 1.1);
+  g.clearRect(0, 0, W, H);
+  if (gl) {
+    gl.viewport(0, 0, glc.width, glc.height);
+    gl.clearColor(0.043, 0.043, 0.051, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    drawGL(view === "level" ? {T, window: 1e9, fade: false, alpha: 0.5, width: 1.5} : {T, window: 420, fade: true, alpha: 0.6, width: 1.8});
+  } else drawFlat();
+  try { drawLevel(T); } catch (e) { console.error(e); }
+  drawStrip(T);
+  const [h, d] = caption(T);
+  if ($("title").textContent !== h) $("title").textContent = h;
+  if ($("detail").textContent !== d) $("detail").textContent = d;
+  const c = clock(T) + " / " + clock(END) + " · game tic " + fmt(T) + " of " + fmt(END);
+  if ($("clock").textContent !== c) $("clock").textContent = c;
+  requestAnimationFrame(frame);
+}
+document.title = "Doom Multiverse: " + S.name;
+// #t=TIC opens the session at that play tic, paused (a moment to show someone)
+const at0 = /t=(\d+)/.exec(location.hash);
+if (at0) { T = clamp(+at0[1], 0, END); playing = false; }
+fit();
+setPlaying(playing);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

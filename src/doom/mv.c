@@ -44,8 +44,6 @@
 #include "i_system.h"
 #include "mv.h"
 
-extern int prndindex;   // m_random.c: the gameplay RNG position
-
 typedef struct
 {
     uint32_t hash;

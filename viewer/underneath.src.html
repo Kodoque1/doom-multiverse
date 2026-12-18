@@ -24,7 +24,10 @@ nav button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
 #dots{display:flex;gap:6px;flex:1}
 #dots button{width:9px;height:9px;padding:0;border-radius:50%;background:#2c2c31;border:0}
 #dots button[aria-current="true"]{background:var(--ink)}
-@media (max-width:640px){h1{font-size:24px}#text{padding:6px 16px 2px;gap:6px}nav{padding:8px 16px 14px}#detail{font-size:14px}}
+#by{max-width:1100px;width:100%;margin:-8px auto 0;padding:0 28px 12px;text-align:right;font-size:13px;color:var(--mute)}
+#by a{color:inherit;text-decoration:none;border-bottom:1px solid #3a3a40}
+#by a:hover,#by a:focus-visible{color:var(--ink)}
+@media (max-width:640px){h1{font-size:24px}#text{padding:6px 16px 2px;gap:6px}nav{padding:8px 16px 14px}#detail{font-size:14px}#by{padding:0 16px 10px}}
 </style>
 </head>
 <body>
@@ -35,6 +38,7 @@ nav button:focus-visible{outline:2px solid #8fb8ff;outline-offset:2px}
   <div id="dots"></div>
   <button id="next" aria-label="Next">→</button>
 </nav>
+<footer id="by"><a href="https://github.com/Kodoque1/doom-multiverse" target="_blank" rel="noopener">Doom Multiverse</a> · by <a href="https://x.com/KODOQUE" target="_blank" rel="noopener author">@KODOQUE</a></footer>
 <script>
 const DATA = /*DATA*/null;
 // Doom's own: the status bar font and the marine's face, from Freedoom's IWAD (tools/doom_assets.py)
@@ -88,6 +92,9 @@ function follow(cam, pts, box, minExt, dt, maxZoom = 1.6) {
   for (const p of pts) { const [u, v] = uvd(p[0], p[1], p[2]); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
   if (u0 > u1) return;
   const zoom = Math.min(maxZoom, box.w * 0.84 / Math.max(u1 - u0, minExt), box.h * 0.8 / Math.max(v1 - v0, minExt * 0.55));
+  // a box with no size (a tab not shown yet) gives no zoom: a NaN would stick for good
+  if (!(zoom > 0 && isFinite(zoom))) return;
+  if (!(cam.zoom > 0 && isFinite(cam.zoom))) cam.fresh = true;
   const a = cam.fresh || reduce ? 1 : 1 - Math.exp(-dt * 2.6);
   cam.u = lerp(cam.u, (u0 + u1) / 2, a); cam.v = lerp(cam.v, (v0 + v1) / 2, a);
   cam.zoom = Math.exp(lerp(Math.log(cam.zoom), Math.log(zoom), a));
@@ -692,12 +699,14 @@ function drawRows(B, f) {
 }
 // ------------------------------------------------------------------ the collapse, read by read (PREFIX.reads.csv)
 // Every world's memory holds the same objects at the same addresses. The ancestor
-// reads, in each world, its bot's memory and each monster; the survivor writes
-// what it learnt into its own pages; the others exit.
-const RD = {brain: -1, mon: {}, wrote: []};
+// reads, in each world, its bot's memory and each monster, and in each of the
+// others the level's lines (their automap); the survivor writes what it learnt
+// into its own pages; the others exit.
+const RD = {brain: -1, brainp: [], mon: {}, map: {}, wrote: []};
 for (const [s, pg, w] of MEM.reads) {
-  if (w === 0) RD.brain = pg;
+  if (w === 0) { if (!RD.brainp.includes(pg)) RD.brainp.push(pg); if (RD.brain < 0) RD.brain = pg; }
   else if (w === 1) (RD.mon[s] = RD.mon[s] || []).push(pg);
+  else if (w === 4) (RD.map[s] = RD.map[s] || []).push(pg);
   else RD.wrote.push(pg);
 }
 const BRAIN_PAGE = RD.brain;
@@ -718,13 +727,15 @@ function drawStack(T, t) {
   const anc = i => [xa + SLAB.curve[i][0] * csa, ya + SLAB.curve[i][1] * csa];
   const at2 = (k, i) => { const fall = k ? ease((t - 5.2 - k * 0.04) / 1.1) : 0;
     return [x0 + k * dx * spread + SLAB.curve[i][0] * cs, y0 + k * dy * spread + fall * 70 + SLAB.curve[i][1] * cs, 1 - fall]; };
-  const MONP = [...new Set(Object.values(RD.mon).flat())], ADDR = RD.brain >= 0 ? [RD.brain, ...MONP] : MONP;
-  // when each read happens: the bot memories first, then the monsters, world by world
-  const tBrain = k => 1.0 + k * 0.04, tMon = k => 1.8 + k * 0.13;
+  const MONP = [...new Set(Object.values(RD.mon).flat())], MAPP = [...new Set(Object.values(RD.map).flat())];
+  const ADDR = [...RD.brainp, ...MONP, ...MAPP];
+  // when each read happens: the bot memories first, then world by world its monsters and its lines
+  const tBrain = k => 1.0 + k * 0.04, tMon = k => 1.8 + k * 0.13, tMap = k => tMon(k) + 0.07;
   let reads = 0;
   for (let k = 0; k < K; k++) {
     if (t >= tBrain(k)) reads++;
     if (k > 0 && t >= tMon(k)) reads += (RD.mon[ws[k]] || []).length ? NE - 1 : 0;
+    if (k > 0 && t >= tMap(k)) reads += (RD.map[ws[k]] || []).length ? 1 : 0;
   }
   // the ancestor's memory: the same map; its own object list holds the addresses
   {
@@ -749,8 +760,9 @@ function drawStack(T, t) {
     for (const pg of BEFORE_OWN[s] || []) { const [px, py] = at2(k, pg); g.fillRect(px, py, cs, cs); }
     const lit = (pg, when, col) => { if (t < when) return; const [px, py] = at2(k, pg), gr = 1 + 1.5 * (1 - ease((t - when) / 0.4));
       g.fillStyle = col; g.fillRect(px - gr, py - gr, cs + 2 * gr, cs + 2 * gr); };
-    if (RD.brain >= 0) lit(RD.brain, tBrain(k), C.read);
+    for (const pg of RD.brainp) lit(pg, tBrain(k), C.read);
     for (const pg of RD.mon[s] || []) lit(pg, k ? tMon(k) : tMon(1), C.read);
+    if (k) for (const pg of RD.map[s] || []) lit(pg, tMap(k), C.read);
     if (k === 0) for (const pg of RD.wrote) lit(pg, 4.2, wc(SURV));               // what the survivor writes
     const fh = faceH; faceH = k ? Sz * 0.08 : Sz * 0.12; marine([lx + faceH * 0.5, ly - 2], faceAt(LV, s, KT - 1), k ? null : C.read); faceH = fh;
     g.globalAlpha = 1;
@@ -760,7 +772,8 @@ function drawStack(T, t) {
   g.strokeStyle = C.read; g.lineWidth = 1;
   for (let k = 0; k < K; k++) {
     const s = ws[k];
-    for (const [pages, when] of [[RD.brain >= 0 ? [RD.brain] : [], tBrain(k)], [(RD.mon[s] || []).slice(0, 1), k ? tMon(k) : tMon(1)]]) {
+    for (const [pages, when] of [[RD.brain >= 0 ? [RD.brain] : [], tBrain(k)], [(RD.mon[s] || []).slice(0, 1), k ? tMon(k) : tMon(1)],
+                                 [k ? (RD.map[s] || []).slice(0, 1) : [], tMap(k)]]) {
       const al = t >= when ? 0.55 * (1 - ease((t - when) / 0.7)) : 0;
       if (al <= 0.01) continue;
       for (const pg of pages) { const [px, py] = at2(k, pg), [qx, qy] = anc(pg); line([px + cs / 2, py + cs / 2], [qx + csa / 2, qy + csa / 2], al); }
@@ -779,10 +792,13 @@ function drawStack(T, t) {
   g.globalAlpha = 1;
   const [fx, fy] = at2(0, 0), bottom = fy - SLAB.curve[0][1] * cs + SLAB.rows * cs;
   text(fmt(Math.min(reads, LV.events.collapse[2])) + " reads", x0, bottom + 22, {size: 12, color: C.read});
-  if (t >= 4.2) text("1 page written: " + ROOMS[0] + (phone ? " new rooms" : " rooms it had never been in"), x0, bottom + 40, {size: 12, color: wc(SURV)});
+  if (t >= 4.2) text(RD.wrote.length + (RD.wrote.length === 1 ? " page" : " pages") + " written: " + ROOMS[0] + (phone ? " new rooms" : " rooms it had never been in"), x0, bottom + 40, {size: 12, color: wc(SURV)});
   setDetail(t < 1 ? "The coordinator loaded the level, forked the first world and stopped. Its own list of monsters, frozen there, holds their addresses: after a fork, the same in every world. In each world's colour, the pages it alone owns: " + ALL_OWN + " addresses exist in " + K + " versions." :
-    t < 3.4 ? "It reads, in every world, its bot's memory, then each of its " + (NE - 1) + " monsters, at those addresses: " + LV.events.collapse[2] + " reads, " + MEM.collapse_ms[0] + " ms." :
-    t < 5.2 ? "The monsters: " + (ROOMS[1] ? ROOMS[1] + " it had not seen die." : "every dead one, the survivor had seen die.") + " The bot memories: their union goes to the survivor, which writes it into a page of its own: " + ROOMS[0] + " rooms it had never been in." :
+    t < 3.4 ? "It reads, in every world, its bot's memory, then each of its " + (NE - 1) + " monsters" + (MAPP.length ? ", and in the others the level's lines, where a world keeps its automap" : "") +
+      ", at those addresses: " + LV.events.collapse[2] + " reads, " + MEM.collapse_ms[0] + " ms." :
+    t < 5.2 ? "The monsters: " + (ROOMS[1] ? ROOMS[1] + " it had not seen die." : "every dead one, the survivor had seen die.") +
+      (MAPP.length ? " The automaps: empty, as nobody watched this run and nothing was drawn." : "") +
+      " The bot memories: their union goes to the survivor, which writes it into " + (RD.wrote.length === 1 ? "a page" : RD.wrote.length + " pages") + " of its own: " + ROOMS[0] + " rooms it had never been in." :
     "The other " + (K - 1) + " exit. Their own pages go back to the kernel.");
   const r = row(MEM.own, T); drawBar(r[3], r[1].length * r[4], r[1].length);
 }
@@ -1024,6 +1040,7 @@ ov.addEventListener("pointerleave", () => { if (!phone) hoverPage = -1; });
 let last = performance.now();
 function frame(now) {
   if (ov.clientWidth !== W || ov.clientHeight !== H) fit();
+  if (!W || !H) { requestAnimationFrame(frame); return; }      // not shown yet
   const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
   const s = scenes[step];
   let t = Math.max(0, (now - t0) / 1000);

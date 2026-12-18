@@ -9,6 +9,12 @@ on:
     branches:
       - master
 
+# The linter lists the files a pull request changes, through the API: without
+# this, the token cannot read pull requests and the linter stops on a 403.
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
   cpp-linter:
     strategy:

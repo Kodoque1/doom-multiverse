@@ -37,4 +37,8 @@ void M_ClearRandom (void);
 // Defined version of P_Random() - P_Random()
 int P_SubRandom (void);
 
+// Where P_Random is in its table: part of the game's state (the multiverse
+// hashes it, and the tracer finds it).
+extern int prndindex;
+
 #endif

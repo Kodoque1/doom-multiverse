@@ -45,6 +45,10 @@ void 	R_DrawFuzzColumn (void);
 void 	R_DrawGhostFuzzColumn (void);
 extern byte *r_ghostmaps[16];
 extern byte *dc_ghostmap;
+
+// The screen's rows and columns (the multiverse draws its screens through them).
+extern pixel_t *ylookup[];
+extern int      columnofs[];
 void 	R_DrawFuzzColumnLow (void);
 
 // Draw with color translation tables,

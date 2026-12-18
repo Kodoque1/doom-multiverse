@@ -71,3 +71,7 @@ compile_commands.json
 *.png
 *.wad
 __pycache__/
+
+# play.sh: your recorded sessions, and the level in 3D for their pages
+/sessions/
+/maps/*.mesh.json
