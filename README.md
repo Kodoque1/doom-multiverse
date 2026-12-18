@@ -114,4 +114,5 @@ The IWAD is not included. [Freedoom](https://freedoom.github.io/) is free.
 ## Licence
 
 GPL-2.0, like Chocolate Doom; its own README is
-[README.chocolate-doom.md](README.chocolate-doom.md). Built with Claude Code.
+[README.chocolate-doom.md](README.chocolate-doom.md). Made by
+[@KODOQUE](https://x.com/KODOQUE) with Claude Code.
