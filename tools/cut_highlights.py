@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """cut_highlights.py - a short reel from a -mvrecord recording.
 
-    cut_highlights.py RECORDING.mp4 DIRLOG RUN_PREFIX OUT.mp4 [SCREEN_SHOTS]
+    cut_highlights.py RECORDING.mp4 DIRLOG RUN_PREFIX OUT.mp4 [SCREEN_SHOTS] [--then CLIP.mp4]
 
 DIRLOG is the director's log (-mvdirlog), RUN_PREFIX the run's logs (-mvout).
 The recording has one frame per tic. The reel keeps, in order:
@@ -14,6 +14,8 @@ The recording has one frame per tic. The reel keeps, in order:
     keeps the screen long enough to be told apart from the next
   - every collapse: the worlds side by side, the fold, the survivor's map
   - a watched marine leaving the level
+  - with --then, a clip after all that (film_explainer.py makes one: the same
+    run, from above)
 """
 import csv
 import os
@@ -23,8 +25,13 @@ import tempfile
 
 
 def main():
-    rec, dirlog, run, out = sys.argv[1:5]
-    nshots = int(sys.argv[5]) if len(sys.argv) > 5 else 3
+    args, then = sys.argv[1:], None
+    if "--then" in args:
+        i = args.index("--then")
+        then = args[i + 1]
+        del args[i:i + 2]
+    rec, dirlog, run, out = args[:4]
+    nshots = int(args[4]) if len(args) > 4 else 3
     rows = [list(map(int, l.split()))[:5] for l in open(dirlog)]      # tic watched screen map pixels [strips]
     events = list(csv.DictReader(open(run + ".events.csv")))
     last = rows[-1][0]
@@ -88,19 +95,20 @@ def main():
         else:
             merged.append((a, b))
     segs = merged
+    parts = [(rec, a, b) for a, b in segs] + ([(then, 0, None)] if then else [])
     with tempfile.TemporaryDirectory() as td:
         names = []
-        for i, (a, b) in enumerate(segs):
+        for i, (src, a, b) in enumerate(parts):
             n = os.path.join(td, "seg%02d.mp4" % i)
             # a dip to black between segments: time passes (without it a cut
             # from one room to another reads as a teleport)
             fades = []
             if i > 0:
                 fades.append("fade=t=in:st=0:d=0.2")
-            if i < len(segs) - 1:
+            if i < len(parts) - 1:
                 fades.append("fade=t=out:st=%.3f:d=0.2" % ((b - a) / 35 - 0.2))
-            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "%.4f" % (a / 35), "-i", rec,
-                            "-frames:v", str(b - a)] + (["-vf", ",".join(fades)] if fades else []) +
+            cut = ["-ss", "%.4f" % (a / 35), "-i", src, "-frames:v", str(b - a)] if b is not None else ["-i", src]
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y"] + cut + (["-vf", ",".join(fades)] if fades else []) +
                            ["-c:v", "libx264", "-preset", "slow", "-crf", "23", "-tune", "animation",
                             "-pix_fmt", "yuv420p", "-r", "35", n], check=True)
             names.append(n)
@@ -110,7 +118,13 @@ def main():
                         "-c", "copy", "-movflags", "+faststart", out], check=True)
     for a, b in segs:
         print("tics %5d-%5d  %.1f s" % (a, b, (b - a) / 35))
-    print("%.1f seconds in all" % (sum(b - a for a, b in segs) / 35))
+    total = sum(b - a for a, b in segs) / 35
+    if then:
+        d = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", then],
+                                 capture_output=True, text=True, check=True).stdout)
+        print("then %s  %.1f s" % (os.path.basename(then), d))
+        total += d
+    print("%.1f seconds in all" % total)
 
 
 if __name__ == "__main__":

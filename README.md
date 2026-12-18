@@ -3,13 +3,15 @@
 Doom universes that `fork(2)` when the player hesitates, run side by side, merge
 back when they become the same world, and collapse into one.
 
-**[Watch the 41-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. The
+**[Watch the 58-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. The
 picture is the fork tree: at a fork, that world's tile splits down the middle and
 each half completes its own world; the watched world fills most of the screen,
 and the further a world is in the tree, the smaller its tile;
 the other timeline walks through this one as a ghost, cyan and shimmering, with
 the monsters that are alive there and dead here; at tic 3400 the 15 worlds, side
 by side, are crushed into the one that saw the most, which finishes the level alone.
+Then the same run from above, on the level in 3D, ten times faster: every
+world's marine, the forks, the fold.
 **[And the 35-second one](media/folding.mp4)**: the multiverse that folds again
 and again: three worlds explore, fold into the one that saw the most, which
 forks again.

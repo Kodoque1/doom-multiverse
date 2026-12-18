@@ -460,7 +460,8 @@ python3 tools/build_underneath.py stage.json assets.json
 `-mvdemo` opens a window on one timeline and shows it as Doom: its view, its
 status bar, its automap. `-mvrecord FILE.mp4` records the same thing (through
 ffmpeg, at 1920x1080: 16:9, so it fills a screen) instead of opening a window.
-`media/highlights.mp4` is a 41-second cut of the MAP01 run with a collapse;
+`media/highlights.mp4` is a 58-second cut of the MAP01 run with a collapse,
+ending on the same run from above (the explainer's 3D level, ten times faster);
 `media/folding.mp4`, a 35-second cut of the run that folds twice. Both run with `-mvnoscreens`: ghosts instead of
 wall screens.
 
@@ -565,8 +566,8 @@ watched; a recording draws every living world.
   Captions name forks, deaths, exits and whose ghost is in view.
 - `-mvdirlog FILE` logs what the director showed, tic by tic, with the screen
   (or ghost) pixels on view; `tools/cut_highlights.py` cuts a reel from it: the
-  first fork (two seconds of one world, then the split), the first automap after it, the six
-  shots where a ghost (or screen) gets biggest, every collapse, a watched marine
+  first fork (two seconds of one world, then the split), the first automap after it, the three
+  shots where a ghost (or screen) gets biggest (up to seven seconds each, none under four), every collapse, a watched marine
   leaving the level, with a short dip to black between them (a straight cut from
   one room to another reads as a teleport).
 
@@ -591,7 +592,8 @@ build/src/chocolate-doom ... -mvcollapse 3400 -mvnoscreens -mvdemo              
 
 # or record, and cut a reel
 build/src/chocolate-doom ... -mvcollapse 3400 -mvnoscreens -mvout rec -mvrecord full.mp4 -mvdirlog dir.log
-python3 tools/cut_highlights.py full.mp4 dir.log rec highlights.mp4
+python3 tools/film_explainer.py film.mp4           # the explainer's run, from above (headless Chrome)
+python3 tools/cut_highlights.py full.mp4 dir.log rec highlights.mp4 --then film.mp4
 # folding: grow to 3 worlds, explore, fold, fork again
 build/src/chocolate-doom ... -mvcollapseat 3 -mvnoscreens -mvout folds -mvrecord folds.mp4 -mvdirlog folds.log
 python3 tools/cut_highlights.py folds.mp4 folds.log folds folding.mp4 2
@@ -730,6 +732,7 @@ Doom 2 IWAD works.
 - `tools/screens.py`: chooses the walls for the screens from a recorded run
 - `tools/demostats.py`: how a player moves, from a demo or a bot input log (`MV_CMDLOG=PREFIX`)
 - `tools/cut_highlights.py`: a highlight reel from a recording and the director's log
+- `tools/film_explainer.py`: the explainer's run from above, as a video (the reel's ending)
 - `src/doom/mv_nav.c`: the real-map bot (navmesh, doors, lifts, switches, teleporters, exit, doubt, memory)
 - `tools/navmesh.py`: an existing map's navmesh, from GL nodes
 - `tools/mkmap.py`: rooms, things and the bot's route into a vanilla map
