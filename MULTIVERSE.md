@@ -459,9 +459,9 @@ python3 tools/build_underneath.py stage.json assets.json
 
 `-mvdemo` opens a window on one timeline and shows it as Doom: its view, its
 status bar, its automap. `-mvrecord FILE.mp4` records the same thing (through
-ffmpeg, at 1280x960) instead of opening a window. `media/highlights.mp4` is a
-34-second cut of the MAP01 run with a collapse; `media/folding.mp4`, a 31-second
-cut of the run that folds twice. Both run with `-mvnoscreens`: ghosts instead of
+ffmpeg, at 1920x1080: 16:9, so it fills a screen) instead of opening a window.
+`media/highlights.mp4` is a 41-second cut of the MAP01 run with a collapse;
+`media/folding.mp4`, a 35-second cut of the run that folds twice. Both run with `-mvnoscreens`: ghosts instead of
 wall screens.
 
 **Ghosts.** Every tic each world publishes, in shared memory, what it holds: its
@@ -495,7 +495,10 @@ picture.
   For three seconds after a fork, both sides of it share the focus. When the
   director cuts, the sizes ease from one focus to the other.
 - **What a tile shows depends on its size:** the whole view, then, as it shrinks,
-  the middle of the view, then the marine's face in the status bar.
+  the middle of the view, then the marine's face in the status bar. Tiles split
+  by the game's own 4:3; a tile wider than that (one world alone fills the 16:9
+  picture) loses a little of its top to keep the status bar whole, or, if that
+  would take much of the view, shows the view without the status bar.
 - **Collapse: a pull-back, then a crush.** A fold is known in advance (the tree is
   full, or the tic is set), so two seconds before it every tile eases to the same
   size: all the worlds about to fold, side by side. At the fold the others are
@@ -548,7 +551,7 @@ watched; a recording draws every living world.
 - **The bot looks at them.** A screen ahead, within 350 units, that it has not
   looked at for ten seconds: it stops for a second to look, then walks on slowly,
   still looking (1.5 s more). Its other self is on that screen.
-- **The director** starts on timeline 0. A shot lasts at least four seconds.
+- **The director** starts on timeline 0. A shot lasts at least eight seconds.
   While the watched marine has a ghost (or a screen) in view it stays; otherwise
   it cuts to another timeline that has one. Geometry (position, facing, solid
   walls) names up to three candidates: for ghosts, a timeline whose other self's
@@ -591,7 +594,7 @@ build/src/chocolate-doom ... -mvcollapse 3400 -mvnoscreens -mvout rec -mvrecord 
 python3 tools/cut_highlights.py full.mp4 dir.log rec highlights.mp4
 # folding: grow to 3 worlds, explore, fold, fork again
 build/src/chocolate-doom ... -mvcollapseat 3 -mvnoscreens -mvout folds -mvrecord folds.mp4 -mvdirlog folds.log
-python3 tools/cut_highlights.py folds.mp4 folds.log folds folding.mp4 4
+python3 tools/cut_highlights.py folds.mp4 folds.log folds folding.mp4 2
 ```
 
 ## Playing it

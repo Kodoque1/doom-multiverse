@@ -120,9 +120,13 @@ static int     note_from, note_until, shown_twin = -1;
 // collapse the weights flatten (the whole tree, evenly), and the focus moving is
 // the weights moving. A small tile shows less of its world: the whole view,
 // then the middle of it, then only the marine's face. The live window does none
-// of this: it shows the watched world.
-#define OW       1280               // the picture is made at the recording's size
-#define OH       960
+// of this: it shows the watched world. The picture is 16:9, to fill a screen;
+// the tiles split by the game's own 4:3, and a tile wider than that shows the
+// view without its status bar rather than half of it.
+#define OW       1920               // the picture is made at the recording's size
+#define OH       1080
+#define FA       (FW / (FH * 1.2f)) // the game's picture is 4:3 (its pixels are 1.2 tall)
+#define VIEWH    (FH - ST_HEIGHT)   // the view, above the status bar
 #define MAXNODE  (2 * MVD_SLOTS_MAX)
 enum { CX, CY, KK, NP };            // the frame point at the tile's centre; output pixels per frame pixel
 enum { T_LIVE, T_DEAD, T_EXIT, T_MERGED, T_CRUSHED };
@@ -144,6 +148,7 @@ typedef struct
 } tile_t;
 static fnode_t tn[MAXNODE];
 static int    nnode, root = -1, leaf_of[MVD_SLOTS_MAX];
+static float  LW = OW, LH = OH;     // where the tree is laid out: the picture; 4:3 for the live window
 static tile_t tile[MVD_SLOTS_MAX];
 static int    fork_until, fork_a = -1, fork_b = -1, fold_tic = -1, fold_done = -1, fold_n, flash_until;
 static uint8_t out[OW * OH], outpal[OW * OH], ovl[FW * FH];   // the picture, and each pixel's palette
@@ -250,9 +255,11 @@ int MVD_Init(int slots)
     root = new_node(0);
     tile[0].on = 1;
     tile[0].w = 1;
-    tile[0].x1 = OW;
-    tile[0].y1 = OH;
-    tile[0].p[KK] = (float) OW / FW;
+    if (window && !rec)
+        LW = LH * FA;           // the live window's switcher is 4:3
+    tile[0].x1 = LW;
+    tile[0].y1 = LH;
+    tile[0].p[KK] = LW / FW;
     tile[0].p[CX] = FW / 2;
     tile[0].p[CY] = FH / 2;
     singletics = true;          // the renderer must not poll for input or network tics
@@ -638,7 +645,7 @@ static void tree_fork(int p, int c)
         // showing the part of the picture it covers
         tile_t *t = &tile[p];
         float w = t->x1 - t->x0, h = t->y1 - t->y0, k = t->p[KK] > 0 ? t->p[KK] : 1;
-        if (w >= h * OW / OH)
+        if (w >= h * FA)
         {
             tile[p].p[CX] -= w / 4 / k;
             tile[c].p[CX] += w / 4 / k;
@@ -709,7 +716,7 @@ static void place(int n, float x0, float x1, float y0, float y1)
     }
     {
         float wa = sum_w(tn[n].a), wb = sum_w(tn[n].b), f = wa + wb > 0 ? wa / (wa + wb) : 0.5f;
-        if (x1 - x0 >= (y1 - y0) * OW / OH)
+        if (x1 - x0 >= (y1 - y0) * FA)
         {
             float xm = x0 + (x1 - x0) * f;
             place(tn[n].a, x0, xm, y0, y1);
@@ -908,7 +915,7 @@ static int next_live(int from, int dir, const int *live, int nslots)
     return from;
 }
 
-// The director. A shot lasts at least four seconds. While the watched marine has
+// The director. A shot lasts at least eight seconds. While the watched marine has
 // a screen in view, it stays (and a second after). Otherwise, once the shot is
 // long enough, it cuts to another timeline that has one in view. Geometry says
 // who might ("scouts"); a scout then draws one frame, and the renderer counts
@@ -916,6 +923,7 @@ static int next_live(int from, int dir, const int *live, int nslots)
 // geometry cannot know about. When the watched world ends it follows the twin
 // (or, failing that, the nearest living ancestor, or any world).
 #define SCOUTS 3
+#define SHOT_MIN 280                // eight seconds: a cut is a change of world, give each its time
 static int shot_start, watching_screen, screen_until, scout[SCOUTS], nscout;
 
 void MVD_Play(int active)
@@ -971,7 +979,7 @@ static void direct(int tic, const int *live, int nslots)
                 bestc = D->screen_cols[scout[i]];
             }
         nscout = 0;
-        if (!watching_screen && !manual_watch && tic - shot_start >= 140)
+        if (!watching_screen && !manual_watch && tic - shot_start >= SHOT_MIN)
         {
             if (best >= 0)
             {
@@ -1337,9 +1345,22 @@ static int busy(int tic)
 // the middle of the view, then, smallest, the marine's face
 static void framing(tile_t *t, float *ocx, float *ocy, float *k)
 {
-    float w = t->x1 - t->x0, h = t->y1 - t->y0, sz = fminf(w / OW, h / OH);
-    float kw = fmaxf(w / FW, h / (FH * 1.2f)), km = kw * 2.2f, kf = fminf(w / 44.0f, h / (34 * 1.2f));
-    float cx = FW / 2, cy = FH / 2, kk = kw, f;
+    float w = t->x1 - t->x0, h = t->y1 - t->y0, sz = fminf(w / LW, h / LH);
+    float kw = fmaxf(w / FW, h / (FH * 1.2f)), cw = FH / 2, km, kf = fminf(w / 44.0f, h / (34 * 1.2f));
+    float cx = FW / 2, cy, kk, f;
+
+    // wider than the game's picture: cut a little of the top to keep the status
+    // bar whole, or, if that would take much of the view, show the view alone
+    if (h / (1.2f * kw) < FH - 24)
+    {
+        kw = fmaxf(w / FW, h / (VIEWH * 1.2f));
+        cw = VIEWH / 2.0f;
+    }
+    else if (h / (1.2f * kw) < FH)
+        cw = FH - h / (2.4f * kw);
+    km = kw * 2.2f;
+    cy = cw;
+    kk = kw;
 
     if (kf < km && sz < 0.15f)
         kf = km;                        // never zoom out again to reach the face
@@ -1355,7 +1376,7 @@ static void framing(tile_t *t, float *ocx, float *ocy, float *k)
     else if (sz < 0.35f)
     {
         f = (0.35f - sz) / 0.2f;
-        kk = kw * powf(km / kw, f); cy = FH / 2 + (84 - FH / 2) * f;
+        kk = kw * powf(km / kw, f); cy = cw + (84 - cw) * f;
     }
     // keep the frame's edges out of the tile where the view is big enough to fill it
     if (FW * kk >= w) cx = fmaxf(w / 2 / kk, fminf(cx, FW - w / 2 / kk));
@@ -1415,7 +1436,7 @@ static void lay_out(int tic)
             tree_remove(s);
     if (root < 0)
         return;
-    place(root, 0, OW, 0, OH);
+    place(root, 0, LW, 0, LH);
     ntiles = 0;
     for (s = 0; s < n; s++)
     {
@@ -1553,8 +1574,8 @@ static void draw_switcher(int tic)
         int x0, x1, y0, y1, b, c;
         if (!sw_tile(s))
             continue;
-        x0 = (int) (t->x0 * FW / OW) + 4; x1 = (int) (t->x1 * FW / OW) - 4;
-        y0 = (int) (t->y0 * FH / OH) + 4; y1 = (int) (t->y1 * FH / OH) - 4;
+        x0 = (int) (t->x0 * FW / LW) + 4; x1 = (int) (t->x1 * FW / LW) - 4;
+        y0 = (int) (t->y0 * FH / LH) + 4; y1 = (int) (t->y1 * FH / LH) - 4;
         if (x1 - x0 < 4 || y1 - y0 < 4)
             continue;
         f = frame_of(s);
@@ -1650,10 +1671,11 @@ void MVD_AfterTic(int tic, const int *live, int nslots)
     // the captions, over the picture
     {
         int y, x;
+        // in the game's proportions: as tall as before, x scaled as y / 1.2
         for (y = 0; y < 24 * OH / FH; y++)
-            for (x = 0; x < OW; x++)
+            for (x = 0; x < OW && x * 6 * FH / (5 * OH) < FW; x++)
             {
-                uint8_t c = ovl[(y * FH / OH) * FW + x * FW / OW];
+                uint8_t c = ovl[(y * FH / OH) * FW + x * 6 * FH / (5 * OH)];
                 if (c != 0xff)
                 {
                     // the first line names the watched world: in its colour
