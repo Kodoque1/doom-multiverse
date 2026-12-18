@@ -293,7 +293,7 @@ function drawLevel(T) {
   faceH = (shown.length <= 4 ? 30 : 22) * (phone ? 0.75 : 1);
   // the monsters killed, in the colour of the timeline they died in
   for (const [p, n, x, y, z] of S.kills) if (p <= t) { g.globalAlpha = 0.9; cross(P(x, y, z + 4), wc(n)); }
-  for (const K of COLL) if (t >= K[0]) for (const [x, y, z] of S.killed) cross(P(x, y, z + 4), C.read);
+  for (const [k, x, y, z] of S.killed) if (t >= k) cross(P(x, y, z + 4), C.read);     // killed by a collapse
   g.globalAlpha = 1;
   drawJumps(T, view === "level" ? 1e9 : 420);
   // deaths and exits stay where they happened

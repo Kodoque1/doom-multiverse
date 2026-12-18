@@ -17,6 +17,17 @@
 #
 # The first time, it builds the game and the map, and says what is missing.
 set -eu
+# paths given from where you are (a session, -config, -file...): absolute, before the cd
+args=()
+for a in "$@"; do
+    case $a in
+        play|replay|video|view|bot|help) ;;          # the command, not a path
+        /*|-*) ;;
+        *) if [ -e "$a" ]; then a=$PWD/$a; fi ;;
+    esac
+    args+=("$a")
+done
+set -- ${args[@]+"${args[@]}"}
 cd "$(dirname "$0")"
 
 GAME=build/src/chocolate-doom
@@ -36,7 +47,7 @@ quiet() { "$@" >"$LOG" 2>&1 || { tail -n 25 "$LOG" >&2; return 1; }; }   # its o
 cmd=play
 case "${1:-}" in
     play|replay|video|view|bot) cmd=$1; shift ;;
-    help|-h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    help|-h|--help) sed -n '2,18p' "$(basename "$0")" | sed 's/^# \{0,1\}//'; exit 0 ;;
     ""|-*) ;;
     *) die "Unknown command '$1'. Try ./play.sh help" ;;
 esac

@@ -24,7 +24,7 @@ Out:
   events: [tic, "split", parent, child] [tic, "stop", n] (its history ends; it waits)
           [tic, "collapse", into, worlds, reads, rooms, automap, killed] [tic, "death" | "exit", n]
   kills: [[tic, n, x, y, z], ...]: a monster killed in timeline n
-  killed: [[x, y, z], ...]: monsters the collapse killed in the survivor
+  killed: [[tic, x, y, z], ...]: monsters a collapse killed in the survivor
 """
 import csv
 import json
@@ -114,7 +114,11 @@ def main():
     # what happened, by timeline number (the slot each event names, at that tic), in game time
     cur2, si2 = {0: 0}, 0
     ends, events, kills, killed, coll, switches = {}, [], [], [], None, 0
+    used = {"play_split", "play_switch", "kill", "collapse_kill", "collapse", "collapse_reads",
+            "collapse_rooms", "collapse_automap", "death", "exit"}
     for e in ev:
+        if e["event"] not in used:          # echo_mismatch, for one, carries hashes in hex
+            continue
         p, k, s, o, wp = int(e["tic"]), e["event"], int(e["slot"]), int(e["other"]), int(e["wp"])
         while si2 < len(splits) and splits[si2][0] <= p:
             cur2[splits[si2][2]] = child[si2]
@@ -127,7 +131,7 @@ def main():
         elif k == "kill":
             kills.append([gt, n, o, wp])
         elif k == "collapse_kill":
-            killed.append([o, wp])
+            killed.append([gt, o, wp])
         elif k == "collapse":                       # slot s folds into slot o, the one played
             ends[n] = (gt, "collapse", cur2.get(o, -1))
         elif k == "collapse_reads":
@@ -141,9 +145,19 @@ def main():
             ends[n] = (wp, k, -1)
             events.append([wp, k, n])
 
+    # On one clock a timeline folds at the survivor's game tic. What was played in
+    # it past that tic is not on this clock (what it did is in the fold).
+    for n, (t, kind, into) in list(ends.items()):
+        if kind == "collapse" and n in hist and max(hist[n]) > t:
+            keep = {g: v for g, v in hist[n].items() if g <= t}
+            if not keep:                    # born later than the fold, in game time
+                t0 = min(hist[n])
+                keep, ends[n] = {t0: hist[n][t0]}, (t0, kind, into)
+            hist[n] = keep
+            kills = [x for x in kills if not (x[1] == n and x[0] > ends[n][0])]
     end = max([max(h) for h in hist.values()] + [e[0] for e in ends.values()] + [0])
     kz = heights(cells, [c for _, _, x, y in kills for c in (x, y)]) if kills else []
-    cz = heights(cells, [c for x, y in killed for c in (x, y)]) if killed else []
+    cz = heights(cells, [c for _, x, y in killed for c in (x, y)]) if killed else []
     out = []
     for n in sorted(hist):
         d = hist[n]
@@ -162,7 +176,7 @@ def main():
     json.dump({"name": name, "player": player, "end": end, "play": play_end, "switches": switches, "mesh": mesh,
                "timelines": out, "events": sorted(events, key=lambda e: e[0]),
                "kills": [[t, n, x, y, kz[i]] for i, (t, n, x, y) in enumerate(kills)],
-               "killed": [[x, y, cz[i]] for i, (x, y) in enumerate(killed)]},
+               "killed": [[t, x, y, cz[i]] for i, (t, x, y) in enumerate(killed)]},
               sys.stdout, separators=(",", ":"))
 
 
