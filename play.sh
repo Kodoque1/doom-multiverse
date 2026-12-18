@@ -11,6 +11,8 @@
 #
 # Keys: Doom's own, plus F split, Q timelines (arrows, Enter), C twice collapse,
 # Tab automap, Esc end. Keys go by position, as in Doom: on AZERTY, Q is the A key.
+# Before the game starts, it prints them, named as on your keyboard (if it guesses
+# the layout wrong: MV_KEYBOARD=azerty, qwertz or qwerty ./play.sh).
 #
 # The first time, it builds the game and the map, and says what is missing.
 set -eu
@@ -33,7 +35,7 @@ quiet() { "$@" >"$LOG" 2>&1 || { tail -n 25 "$LOG" >&2; return 1; }; }   # its o
 cmd=play
 case "${1:-}" in
     play|replay|video|bot) cmd=$1; shift ;;
-    help|-h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    help|-h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     ""|-*) ;;
     *) die "Unknown command '$1'. Try ./play.sh help" ;;
 esac
@@ -91,6 +93,121 @@ RUN=(-iwad "$IWAD" -file "$MAP" -warp 1 -skill 3 -nosound -nomusic
      -multiverse -mvmode tree -mvmax 32 -mvrun 40000 -mvplay)
 mkdir -p sessions
 
+# --- the guide printed before the game: the keys, named as on this keyboard ---
+
+# Doom reads a key by its place on the keyboard (its scancode, also in the config
+# files), so its name depends on the layout: the Q place is A on an AZERTY one.
+layout=${MV_KEYBOARD:-}
+if [ -z "$layout" ] && have gsettings; then         # GNOME: the layout in use first
+    layout=$( { gsettings get org.gnome.desktop.input-sources mru-sources
+                gsettings get org.gnome.desktop.input-sources sources; } 2>/dev/null |
+              grep -o "'xkb', '[^']*'" | head -n 1 | cut -d"'" -f4 || true)
+fi
+if [ -z "$layout" ] && [ -f "$HOME/.config/kxkbrc" ]; then      # KDE
+    layout=$(sed -n 's/^LayoutList=\([^,]*\).*/\1/p' "$HOME/.config/kxkbrc" | head -n 1)
+fi
+if [ -z "$layout" ] && have localectl; then
+    layout=$(localectl status 2>/dev/null | sed -n 's/.*X11 Layout: *\([^,]*\).*/\1/p' | head -n 1 || true)
+fi
+if [ -z "$layout" ] && [ -f /etc/default/keyboard ]; then
+    layout=$(sed -n 's/^XKBLAYOUT="\{0,1\}\([^",]*\).*/\1/p' /etc/default/keyboard | head -n 1)
+fi
+case $layout in
+    *bepo*|*dvorak*|*colemak*|*neo*|*workman*) layout=other ;;
+    azerty|fr|fr+*|be|be+*) layout=azerty ;;
+    qwertz|de|de+*|at|at+*|ch|ch+*|cz|cz+*|sk|sk+*|hu|hu+*|si|hr) layout=qwertz ;;
+    *) layout=qwerty ;;
+esac
+
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *UTF-8*|*utf8*|*UTF8*|*utf-8*) arrows=(↑ ↓ ← →) ;;
+    *) arrows=(Up Down Left Right) ;;
+esac
+# the name of each place, by scancode (as on a QWERTY keyboard)
+KEYS=(- Esc 1 2 3 4 5 6 7 8 9 0 - = Backspace Tab Q W E R T Y U I O P '[' ']' Enter Ctrl
+      A S D F G H J K L ';' "'" '`' Shift '\' Z X C V B N M , . / Shift)
+KEYS[56]=Alt KEYS[57]=Space KEYS[72]=${arrows[0]} KEYS[80]=${arrows[1]} KEYS[75]=${arrows[2]} KEYS[77]=${arrows[3]}
+if [ "$layout" = azerty ]; then
+    KEYS[16]=A KEYS[17]=Z KEYS[30]=Q KEYS[39]=M KEYS[44]=W KEYS[50]=, KEYS[51]=';' KEYS[52]=: KEYS[53]='!'
+elif [ "$layout" = qwertz ]; then
+    KEYS[21]=Z KEYS[44]=Y
+fi
+key() { printf '%s' "${KEYS[$1]:-key $1}"; }
+
+# the player's Doom controls: their config (Doom takes the first -config given), or Doom's defaults
+cfgdir=${XDG_DATA_HOME:-$HOME/.local/share}/chocolate-doom
+maincfg=$cfgdir/default.cfg extracfg=$cfgdir/chocolate-doom.cfg
+read_cfg_args() {
+    local main= extra=
+    while [ $# -gt 1 ]; do
+        case $1 in
+            -config) [ -n "$main" ] || main=$2 ;;
+            -extraconfig) [ -n "$extra" ] || extra=$2 ;;
+        esac
+        shift
+    done
+    maincfg=${main:-$maincfg} extracfg=${extra:-$extracfg}
+}
+cfg() {     # cfg FILE NAME DEFAULT
+    local v
+    v=$(sed -n "s/^$2[[:space:]]\{1,\}\(-\{0,1\}[0-9]\{1,\}\).*/\1/p" "$1" 2>/dev/null | tail -n 1)
+    printf '%s' "${v:-$3}"
+}
+button() { case $1 in 0) printf 'left click' ;; 1) printf 'right click' ;; 2) printf 'middle click' ;;
+                      -1) ;; *) printf 'mouse button %d' $(($1 + 1)) ;; esac; }
+both() { local b; b=$(button "$2"); printf '%s%s' "$(key "$1")" "${b:+, $b}"; }
+row() { local w=$((19 - ${#1})); [ "$w" -gt 0 ] || w=0; printf '    %s%*s %s\n' "$1" "$w" '' "$2" >&2; }
+
+guide() {
+    say ""
+    case $1 in
+    play)
+        say "  DOOM MULTIVERSE: you play one timeline at a time; the others wait."
+        say ""
+        row "$(key 33)"            "split: the world forks; you go on in one of the two"
+        row "$(key 16)"            "timelines: arrows choose, Enter goes there, Esc closes"
+        row "$(key 46) $(key 46)"  "collapse (press twice): every timeline folds into yours"
+        row Tab                    "automap"
+        row Esc                    "end; the session is saved"
+        say ""
+        row "$(key "$(cfg "$maincfg" key_up 72)") $(key "$(cfg "$maincfg" key_down 80)") $(key "$(cfg "$maincfg" key_strafeleft 51)") $(key "$(cfg "$maincfg" key_straferight 52)")" \
+                                   "move: forward, back, strafe left, right"
+        row "mouse, $(key "$(cfg "$maincfg" key_left 75)") $(key "$(cfg "$maincfg" key_right 77)")" "turn"
+        row "$(both "$(cfg "$maincfg" key_fire 29)" "$(cfg "$maincfg" mouseb_fire 0)")" "fire"
+        row "$(both "$(cfg "$maincfg" key_use 57)" "$(cfg "$extracfg" mouseb_use -1)")" "open doors, press switches"
+        row "$(key "$(cfg "$maincfg" key_speed 54)")" "run (hold)"
+        say ""
+        say "  Die or leave the level, and the timelines open: go on in another."
+        if [ "$layout" = other ]; then
+            say "  (Doom reads keys by their place: these are their names on a QWERTY keyboard.)"
+        fi ;;
+    bot)
+        say "  DOOM MULTIVERSE: the bot plays. It splits at doorways (up to 4 timelines),"
+        say "  plays 20 seconds in each, and folds them all into one after 3 minutes."
+        say ""
+        row Tab "automap"
+        row Esc "stop; the session is saved" ;;
+    replay)
+        say "  DOOM MULTIVERSE: replaying $2"
+        say ""
+        row Tab "automap"
+        row Esc "stop" ;;
+    esac
+    say ""
+}
+
+# what the game said: its summary, or why it stopped
+report() {     # report LOG STATUS
+    if [ "$2" -gt 128 ] && [ "$2" -lt 160 ]; then
+        say "The game was stopped (signal $(($2 - 128)))."
+    elif [ "$2" -ne 0 ]; then
+        say "The game stopped on an error ($2). Its last lines ($1):"
+        tail -n 15 "$1" >&2
+    else
+        grep -E '^(play:|collapse at|mv: )' "$1" | sed 's/^/  /' >&2 || true
+    fi
+}
+
 case $cmd in
     play|bot)
         name=sessions/$( [ "$cmd" = bot ] && printf 'bot_' )$(date +%Y-%m-%d_%H-%M-%S)
@@ -99,12 +216,20 @@ case $cmd in
         if [ $# -gt 0 ]; then printf '%s\n' "$@" > "$name.args"; else : > "$name.args"; fi
         who=(-mvdemo)
         [ "$cmd" = bot ] && who=(-mvplaybot -mvplaycap 4 -mvplaystint 700 -mvplaycollapse 6000 -mvdemo)
-        "$GAME" "$@" "${RUN[@]}" "${who[@]}" -mvplayrec "$name.mvp" -window || true
-        if [ -s "$name.mvp" ]; then
+        read_cfg_args "$@"
+        guide "$cmd"
+        # Doom's own output goes to the log, so that the guide stays on screen
+        rc=0
+        "$GAME" "$@" "${RUN[@]}" "${who[@]}" -mvplayrec "$name.mvp" -window >"$name.log" 2>&1 || rc=$?
+        report "$name.log" "$rc"
+        if [ "$rc" -ne 0 ]; then
+            rm -f "$name.args" "$name.mvp"      # cut short: nothing to replay (the log stays)
+            exit "$rc"
+        elif [ -s "$name.mvp" ]; then
             say ""
             say "Saved: $name.mvp   Watch it again: ./play.sh replay $name.mvp   As a video: ./play.sh video $name.mvp"
         else
-            rm -f "$name.args" "$name.mvp"
+            rm -f "$name.args" "$name.mvp" "$name.log"
         fi
         ;;
     replay|video)
@@ -116,7 +241,14 @@ case $cmd in
         saved=()
         if [ -f "${s%.mvp}.args" ]; then mapfile -t saved < "${s%.mvp}.args"; fi
         if [ "$cmd" = replay ]; then
-            "$GAME" "${saved[@]}" "$@" "${RUN[@]}" -mvdemo -mvplayback "$s" -window || true
+            by=you
+            case ${s##*/} in bot_*) by='the bot' ;; esac       # saved before recordings said who played
+            if grep -q '^player bot' "$s"; then by='the bot'; fi
+            guide replay "$s, played by $by"
+            rc=0
+            "$GAME" "${saved[@]}" "$@" "${RUN[@]}" -mvdemo -mvplayback "$s" -window >"$TMP/game.log" 2>&1 || rc=$?
+            report "$TMP/game.log" "$rc"
+            [ "$rc" -eq 0 ] || exit "$rc"
         else
             have ffmpeg || die "A video needs ffmpeg. On Debian or Ubuntu: sudo apt install ffmpeg"
             out=${s%.mvp}.mp4
