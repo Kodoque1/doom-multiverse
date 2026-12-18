@@ -13,6 +13,8 @@ by side, are crushed into the one that saw the most, which finishes the level al
 **[And the 35-second one](media/folding.mp4)**: the multiverse that folds again
 and again: three worlds explore, fold into the one that saw the most, which
 forks again.
+**[And what the kernel does meanwhile](https://kodoque1.github.io/doom-multiverse/)**,
+in 3D in the browser: copy-on-write page by page, while 15 Dooms play one level.
 
 ## What it does
 
@@ -63,6 +65,7 @@ not anything is drawn.
   tree side by side.
 - `viewer/underneath.html`: what the kernel does meanwhile (copy-on-write page
   by page, on the level in 3D), built from a traced run.
+  [Open it online](https://kodoque1.github.io/doom-multiverse/).
 - `viewer/session.src.html`: a played session on the level in 3D, as one page
   that opens from disk (`./play.sh view` makes it).
 - [MULTIVERSE.md](MULTIVERSE.md): how everything works, every measurement, and
