@@ -3,7 +3,9 @@
 Doom universes that `fork(2)` when the player hesitates, run side by side, merge
 back when they become the same world, and collapse into one.
 
-**[Watch the 58-second demo](media/highlights.mp4)**: Freedoom 2 MAP01 watched from inside the multiverse. The
+https://github.com/user-attachments/assets/218b90a6-ff59-442a-ba8b-35ec033be51a
+
+**The 58-second demo** ([in 1080p](media/highlights.mp4)): Freedoom 2 MAP01 watched from inside the multiverse. The
 picture is the fork tree: at a fork, that world's tile splits down the middle and
 each half completes its own world; the watched world fills most of the screen,
 and the further a world is in the tree, the smaller its tile;
