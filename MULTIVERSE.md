@@ -463,7 +463,11 @@ ffmpeg, at 1920x1080: 16:9, so it fills a screen) instead of opening a window.
 `media/highlights.mp4` is a 58-second cut of the MAP01 run with a collapse,
 ending on the same run from above (the explainer's 3D level, ten times faster);
 `media/folding.mp4`, a 35-second cut of the run that folds twice. Both run with `-mvnoscreens`: ghosts instead of
-wall screens.
+wall screens. The README plays a 720p copy of the first, as GitHub plays an
+attached video only under 10 MB on a free account: two passes of
+`ffmpeg -i media/highlights.mp4 -vf scale=1280:720:flags=lanczos -c:v libx264
+-preset veryslow -tune animation -b:v 1250k -movflags +faststart`, uploaded with
+`gh pr create --attach`, whose address goes on a line of its own in the README.
 
 **Ghosts.** Every tic each world publishes, in shared memory, what it holds: its
 marine and every monster, dead or alive, each known by where and as what it was
